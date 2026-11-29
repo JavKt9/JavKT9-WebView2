@@ -123,7 +123,7 @@ my $provider;
 my $active = 'KT9V1';
 
 sub _file {
-    my $profile = 'JavKT9';
+    my $profile = $ENV{JAVKT9_PROFILE_DIR} || 'JavKT9';
     my $appdata = $ENV{APPDATA} || $ENV{LOCALAPPDATA} || '.';
     # Cygwin recibe una ruta de Windows: convertirla antes de File::Spec.
     # Asi el proceso Perl y el lanzador Win32 comparten GCJavSkin.conf.
@@ -256,11 +256,46 @@ sub _save_appearance {
     return 1;
 }
 
+# La eleccion inicial del instalador se guarda fuera de AppData. El Setup
+# corre elevado y no puede escribir con seguridad el perfil de quien lo lanzo.
+# Se importa SOLO si aun no existe la preferencia personal del usuario.
+sub _installed_initial_mode {
+    my $bin = $ENV{GCS_BIN_DIR} || '';
+    return undef if !$bin;
+    # Ejecucion: {app}/app/bin/gcstar -> {app}/JavKT9-Initial-Interface.conf
+    my $path = File::Spec->catfile($bin, '..', '..',
+                                   'JavKT9-Initial-Interface.conf');
+    open(my $fh, '<:encoding(UTF-8)', $path) or return undef;
+    while (my $line = <$fh>) {
+        $line =~ s/[\r\n]+\z//;
+        if ($line =~ /\Amode=(clasico|v1|v2)\z/) {
+            my $mode = $1;
+            close $fh;
+            return $mode;
+        }
+    }
+    close $fh;
+    return undef;
+}
+
 # Se llama al comienzo de GCMainWindow::init, antes de construir las listas.
 sub startup_view {
     my ($previous_view) = @_;
     my $stored = _read_appearance();
     if (!$stored) {
+        my $initial_mode = _installed_initial_mode();
+        if (defined $initial_mode) {
+            my $state = _appearance_defaults();
+            $state->{mode} = $initial_mode;
+            # Cada usuario adopta su propia preferencia; nunca se modifica el
+            # archivo inicial del instalador ni una preferencia ya existente.
+            eval { _save_appearance($state); 1 }
+                or warn "JavKT9 0.9.9: no se guardo interfaz inicial: $@";
+            $runtime_mode = $initial_mode;
+            return 4 if $initial_mode eq 'v2';
+            return 3 if $initial_mode eq 'v1';
+            return $state->{classic_view};
+        }
         $runtime_mode = _mode_for_view($previous_view);
         return $previous_view;
     }
