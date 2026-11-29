@@ -15,11 +15,27 @@ internal static class Program
 
     private static readonly string Root = Path.GetFullPath(AppContext.BaseDirectory);
 
+    private static string Profile = "JavKT9";
+
     [STAThread]
     private static int Main(string[] args)
     {
         try
         {
+            var requestedProfile = Environment.GetEnvironmentVariable("JAVKT9_PROFILE_DIR");
+            // A marker in the test copy also protects launches by double-click.
+            var testProfileFile = Path.Combine(Root, "JavKT9-TestProfile.txt");
+            if (string.IsNullOrWhiteSpace(requestedProfile) && File.Exists(testProfileFile))
+                requestedProfile = File.ReadAllText(testProfileFile).Trim();
+            if (!string.IsNullOrWhiteSpace(requestedProfile))
+            {
+                if (requestedProfile is "." or ".." ||
+                    requestedProfile.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                    requestedProfile.EndsWith('.') || requestedProfile.EndsWith(' '))
+                    throw new ArgumentException("Nombre de perfil de JavKT9 no válido.");
+                Profile = requestedProfile;
+            }
+
             var perl = Path.Combine(Root, "app", "bin", "perl.exe");
             var script = Path.Combine(Root, "app", "bin", "gcstar");
 
@@ -61,10 +77,10 @@ internal static class Program
 
             // Reproduce Iniciar-JavKT9.cmd directly in the executable.
             // Profile is local to the child and does not mutate the user profile.
-            info.Environment["JAVKT9_PROFILE_DIR"] = "JavKT9";
+            info.Environment["JAVKT9_PROFILE_DIR"] = Profile;
             info.Environment["GCJAV_ROOT"] = Root;
 
-            Log("JavKT9 0.9.9.1 RC1: iniciar motor Perl sin archivo CMD.");
+            Log("JavKT9 0.9.9.1 RC1: iniciar motor Perl sin archivo CMD. Perfil: " + Profile);
             using var child = Process.Start(info);
             if (child is null)
             {
@@ -78,7 +94,7 @@ internal static class Program
             // Restore DWM caption and installed icon while the app is running.
             using var appearanceCancel = new CancellationTokenSource();
             var appearanceTask = Task.Run(() =>
-                WindowAppearance.Monitor(child, Root, appearanceCancel.Token));
+                WindowAppearance.Monitor(child, Root, Profile, appearanceCancel.Token));
 
             child.WaitForExit();
             appearanceCancel.Cancel();
@@ -114,7 +130,7 @@ internal static class Program
         {
             var folder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "JavKT9");
+                Profile);
             Directory.CreateDirectory(folder);
             File.AppendAllText(Path.Combine(folder, "JavKT9-launcher-rc1.log"),
                 DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +

@@ -26,6 +26,9 @@ internal static class WindowAppearance
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowTextW(nint handle, StringBuilder text, int capacity);
 
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(nint handle, int index);
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(
         nint handle, int attribute, ref int value, int size);
@@ -41,6 +44,8 @@ internal static class WindowAppearance
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(nint icon);
 
+    private const int GwlStyle = -16;
+    private const int WsCaption = 0x00C00000;
     private const uint WmSetIcon = 0x80;
     private const uint ImageIcon = 1;
     private const uint LoadFromFile = 0x10;
@@ -66,7 +71,7 @@ internal static class WindowAppearance
         ["Sakura Crimson"] = ("#E63E63", "#6E2435")
     };
 
-    internal static void Monitor(Process child, string root, CancellationToken cancellation)
+    internal static void Monitor(Process child, string root, string profile, CancellationToken cancellation)
     {
         // The installed custom icon is the original asset used by JavKT9.
         // It is optional: a failure must not prevent app startup.
@@ -81,52 +86,59 @@ internal static class WindowAppearance
                 smallIcon = LoadImage(0, icoPath, ImageIcon, 16, 16, LoadFromFile);
             }
 
-            nint lastWindow = 0;
-            string lastTheme = "";
-            var logged = false;
+            var applied = new Dictionary<nint, string>();
+            var iconsApplied = new HashSet<nint>();
+            var reported = new HashSet<string>();
+            string? activeMode = null;
 
             while (!cancellation.IsCancellationRequested)
             {
                 if (child.HasExited) break;
 
-                nint handle = FindWindow((uint)child.Id);
-                if (handle != 0)
+                var windows = FindWindows((uint)child.Id);
+                var visible = windows.ToHashSet();
+                foreach (var handle in applied.Keys.Where(h => !visible.Contains(h)).ToArray())
+                    applied.Remove(handle);
+                iconsApplied.RemoveWhere(h => !visible.Contains(h));
+
+                if (windows.Count != 0)
                 {
-                    var theme = CurrentTheme();
-                    if (handle != lastWindow || theme != lastTheme)
+                    // A different interface becomes active only after a restart.
+                    var theme = CurrentTheme(profile, ref activeMode);
+                    if (Themes.TryGetValue(theme, out var palette))
                     {
-                        if (Themes.TryGetValue(theme, out var palette))
+                        foreach (var handle in windows)
                         {
-                            var caption = ColorRef(palette.Caption);
-                            var border = ColorRef(palette.Border);
-                            var text = ColorRef(ReadableTextColor(palette.Caption));
-                            int a = DwmSetWindowAttribute(handle, DwmCaptionColor, ref caption, 4);
-                            int b = DwmSetWindowAttribute(handle, DwmBorderColor, ref border, 4);
-                            int c = DwmSetWindowAttribute(handle, DwmTextColor, ref text, 4);
-                            if (a == 0 && b == 0 && c == 0 && !logged)
+                            if (!applied.TryGetValue(handle, out var previous) || previous != theme)
                             {
-                                Program.Log("DWM caption restored for palette: " + theme);
-                                logged = true;
+                                var caption = ColorRef(palette.Caption);
+                                var border = ColorRef(palette.Border);
+                                var text = ColorRef(ReadableTextColor(palette.Caption));
+                                int a = DwmSetWindowAttribute(handle, DwmCaptionColor, ref caption, 4);
+                                int b = DwmSetWindowAttribute(handle, DwmBorderColor, ref border, 4);
+                                int c = DwmSetWindowAttribute(handle, DwmTextColor, ref text, 4);
+                                if (a == 0 && b == 0 && c == 0)
+                                {
+                                    applied[handle] = theme;
+                                    if (reported.Add(theme))
+                                        Program.Log("DWM caption restored for palette: " + theme);
+                                }
+                                else if (reported.Add($"error:{a}:{b}:{c}"))
+                                    Program.Log($"DWM caption HRESULT: {a:X8}/{b:X8}/{c:X8}");
                             }
-                            else if (a != 0 && !logged)
+
+                            // Keep the existing main-window icon behavior; leave dialog icons alone.
+                            if (!iconsApplied.Contains(handle) && IsMainWindowTitle(handle))
                             {
-                                Program.Log("DWM caption unsupported or rejected: HRESULT " +
-                                    a.ToString("X8"));
-                                logged = true;
+                                if (bigIcon != 0) SendMessage(handle, WmSetIcon, 1, bigIcon);
+                                if (smallIcon != 0) SendMessage(handle, WmSetIcon, 0, smallIcon);
+                                iconsApplied.Add(handle);
                             }
                         }
-
-                        if (bigIcon != 0)
-                            SendMessage(handle, WmSetIcon, 1, bigIcon);
-                        if (smallIcon != 0)
-                            SendMessage(handle, WmSetIcon, 0, smallIcon);
-
-                        lastWindow = handle;
-                        lastTheme = theme;
                     }
                 }
 
-                if (cancellation.WaitHandle.WaitOne(900)) break;
+                if (cancellation.WaitHandle.WaitOne(200)) break;
             }
         }
         catch (Exception ex)
@@ -140,28 +152,34 @@ internal static class WindowAppearance
         }
     }
 
-    private static nint FindWindow(uint ownerPid)
+    private static List<nint> FindWindows(uint ownerPid)
     {
-        nint result = 0;
+        var result = new List<nint>();
         EnumWindows((handle, _) =>
         {
             if (!IsWindowVisible(handle)) return true;
             GetWindowThreadProcessId(handle, out uint pid);
             if (pid != ownerPid) return true;
-            var title = new StringBuilder(512);
-            GetWindowTextW(handle, title, title.Capacity);
-            if (!title.ToString().Contains("JavKT9", StringComparison.OrdinalIgnoreCase))
-                return true;
-            result = handle;
-            return false;
+            // Only native captioned top-level windows; exclude menus and tooltips.
+            if ((GetWindowLong(handle, GwlStyle) & WsCaption) == WsCaption)
+                result.Add(handle);
+            return true;
         }, 0);
         return result;
     }
 
-    private static string CurrentTheme()
+    private static bool IsMainWindowTitle(nint handle)
     {
-        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var folder = Path.Combine(appData, "JavKT9");
+        var title = new StringBuilder(512);
+        GetWindowTextW(handle, title, title.Capacity);
+        return title.ToString().Contains("JavKT9", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string CurrentTheme(string profile, ref string? activeMode)
+    {
+        var appData = Environment.GetEnvironmentVariable("APPDATA") ??
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var folder = Path.Combine(appData, profile);
         var appearance = Path.Combine(folder, "GCJavAppearance099.conf");
         if (File.Exists(appearance))
         {
@@ -176,6 +194,8 @@ internal static class WindowAppearance
                 }
                 var mode = prefs.GetValueOrDefault("mode", "v2");
                 if (mode is not ("clasico" or "v1" or "v2")) mode = "v2";
+                activeMode ??= mode;
+                mode = activeMode;
                 var fallback = mode switch
                 {
                     "clasico" => "Silver Light",
