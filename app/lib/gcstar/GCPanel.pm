@@ -1532,7 +1532,7 @@ use Scalar::Util ();
 
     # JavKT9 0.9.9.1: la lista de actores y los enlaces de modelos muestran
     # tantas filas como contienen, hasta 12 para evitar paneles gigantes.
-    # Afecta solo el tamaño visual, no modifica datos ni selecciones.
+    # Afecta solo el tamano visual, no modifica datos ni selecciones.
     sub _javkt9ResizePersonList
     {
         my ($self, $widget) = @_;
@@ -1550,9 +1550,8 @@ use Scalar::Util ();
         # Dos filas como minimo. Mostrar las 5 si hay 5; con mas de
         # 12 elementos queda disponible la barra de desplazamiento.
         my $visible = $count < 2 ? 2 : ($count > 12 ? 12 : $count);
-        # Se reserva espacio extra para la altura real de las filas GTK,
-        # sus bordes y la cabecera en los distintos temas y escalas DPI.
-        # 5 entradas deben caber completas, no quedar parcialmente cortadas.
+        # Reservar espacio para filas GTK y cabecera en distintas escalas DPI.
+        # Mostrar hasta 12 filas completas; conservar scrollbar si hay mas.
         my $rowHeight = 44;
         my $headerHeight = 44;
         my $height = $headerHeight + $visible * $rowHeight + 12;
@@ -1573,7 +1572,7 @@ use Scalar::Util ();
         elsif ($info->{type} eq 'short text')
         {
             $widget = new GCShortText;
-            # Distinguir la edicion del usuario del valor dibujado por el panel.
+            # Detectar una edicion real, pero no el setValue que dibuja la ficha.
             if ($info->{value} eq 'original')
             {
                 $widget->signal_connect('changed' => sub {
@@ -1729,7 +1728,8 @@ use Scalar::Util ();
             if (GCJavModelLinks::is_model_links_list($info->{value}, $listLabel, $number))
             {
                 my $list = $widget->{list};
-                # Mantener visible la URL completa y subrayarla con alto contraste.
+                # El primer renderer sigue mostrando el texto original completo.
+                # Subrayado y color variable para que contraste con temas claros/oscuros.
                 my ($urlColumn) = $list->get_columns;
                 my ($urlRenderer) = $urlColumn ? $urlColumn->get_cells : ();
                 if ($urlColumn && $urlRenderer)
@@ -1941,7 +1941,7 @@ use Scalar::Util ();
                 return 0 if !$self->{$name};
                 if (!scalar @_)
                 {
-                    # La coleccion conserva su texto original si no se edito.
+                    # El texto guardado no se toca al navegar por fichas.
                     return $self->{javkt9AltRaw}
                         if $name eq 'original'
                         && $self->{javkt9AltRawSet}
@@ -1966,6 +1966,7 @@ use Scalar::Util ();
                 else
                 {
                     $result = $self->{$name}->setValue($value);
+                    # Si title llega despues de original, actualizar su vista.
                     if ($name eq $titleField && $self->{javkt9AltRawSet}
                         && !$self->{javkt9AltEdited} && $self->{original})
                     {

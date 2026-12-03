@@ -36,8 +36,7 @@ sub normalize_model_url
     return $url;
 }
 
-
-# Elegir un color de enlace legible en temas claros y oscuros.
+# Elegir un color de enlace con buen contraste, segun fondo del tema.
 sub link_color_for_background
 {
     my ($bg) = @_;

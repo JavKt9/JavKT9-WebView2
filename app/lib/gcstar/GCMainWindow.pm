@@ -3905,15 +3905,21 @@ $@");
     sub help
     {
         my ($self, $self2) = @_;
-
         $self = $self2 if $self2;
-        # JavKT9 0.9.9.1: priorizar el manual HTML actualizado.
-        # Conservar el PDF anterior como respaldo para instalaciones antiguas.
-        my $docs = File::Spec->catdir($ENV{GCS_SHARE_DIR}, '..', '..', 'docs');
-        my $manual = File::Spec->catfile($docs, 'Manual_JavKT9.html');
-        $manual = File::Spec->catfile($docs, 'Manual_GCJav.pdf')
-            unless -f $manual;
-        $self->launch($manual, 'file');
+
+        my $exe = File::Spec->catfile(
+            $ENV{GCJAV_ROOT}, 'JavKT9.exe');
+
+        my $rc = system { $exe } $exe, '--open-manual';
+
+        if ($rc != 0)
+        {
+            my $dialog = Gtk3::MessageDialog->new(
+                $self, [qw/modal/], 'error', 'ok',
+                'No se pudo abrir el manual de JavKT9.');
+            $dialog->run;
+            $dialog->destroy;
+        }
     }
 
     sub reportBug
