@@ -330,11 +330,11 @@ sub initStyle
     $self->{style}->{withAnimation} = 0;
     my $wine = $self->{obsidianWine} || ($self->{parent} && $self->{parent}->{options} && $self->{parent}->{options}->view == 4);
     $self->{style}->{obsidianWine} = $wine;
-    $self->{style}->{imgWidth} = $wine ? 182 : 380;
-    $self->{style}->{imgHeight} = $wine ? 221 : 354;
-    $self->{style}->{vboxWidth} = $wine ? 220 : 440;
-    # El contenido compacto permite cinco columnas a partir de 1440 px.
-    $self->{style}->{vboxHeight} = $wine ? 380 : 534;
+    $self->{style}->{imgWidth} = 300;
+    $self->{style}->{imgHeight} = 260;
+    $self->{style}->{vboxWidth} = $wine ? 344 : 360;
+    # RC1-001: dimensiones comunes para Moderna V1 y V2.
+    $self->{style}->{vboxHeight} = 450;
     $self->{style}->{pageCount} = 2;
 }
 
@@ -473,8 +473,8 @@ sub _javkt9SharedCoverPixbuf
     my $pixbuf = eval {
         Gtk3::Gdk::Pixbuf->new_from_file_at_scale(
             $localSource,
-            $self->{style}->{obsidianWine} ? 182 : 380,
-            $self->{style}->{obsidianWine} ? 221 : 354, 1
+            $self->{style}->{imgWidth},
+            $self->{style}->{imgHeight}, 1
         );
     };
     return if !$pixbuf;
@@ -674,18 +674,18 @@ sub new
     $self->set_can_focus(1);
     $self->set_name('GCJavLibraryCard');
     my $wine = $self->{style}->{obsidianWine} ? 1 : 0;
-    $self->set_size_request($wine ? 204 : 420, $wine ? 368 : 516);
-    $self->set_margin_start($wine ? 6 : 10);
-    $self->set_margin_end($wine ? 6 : 10);
+    $self->set_size_request($wine ? 324 : 340, 432);
+    $self->set_margin_start($wine ? 4 : 10);
+    $self->set_margin_end($wine ? 4 : 10);
     $self->set_margin_bottom($wine ? 10 : 18);
 
     my $box = Gtk3::VBox->new(0, $wine ? 3 : 5);
     $box->set_border_width($wine ? 8 : 14);
     my $poster = Gtk3::VBox->new(0, 0);
     $poster->set_name('GCJavLibraryPoster');
-    $poster->set_size_request($wine ? 182 : 380, $wine ? 221 : 354);
+    $poster->set_size_request($self->{style}->{imgWidth}, $self->{style}->{imgHeight});
     $self->{javkt9CardImage} = Gtk3::Image->new;
-    $self->{javkt9CardImage}->set_size_request($wine ? 182 : 380, $wine ? 221 : 354);
+    $self->{javkt9CardImage}->set_size_request($self->{style}->{imgWidth}, $self->{style}->{imgHeight});
     $poster->pack_start($self->{javkt9CardImage}, 1, 1, 0);
 
     # V8: insignia de favorito sobre la caratula, sin cambiar el recorte.

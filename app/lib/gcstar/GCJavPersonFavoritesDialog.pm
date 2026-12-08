@@ -12,7 +12,34 @@ sub show {
     die 'Favorites store required' unless $store;
     my $dialog = Gtk3::Dialog->new('Favoritos de personas', $parent,
         [qw/modal destroy-with-parent/], 'gtk-close' => 'close');
-    $dialog->set_default_size(740, 620);
+    # JavKT9 0.9.9.1 V10: adaptar el tamaño inicial al monitor.
+    # La V9 usaba 980x740 como techo: en pantallas 4K quedaba muy chica.
+    my ($favWidth, $favHeight) = (1200, 850);
+    eval {
+        my $screen = $parent->get_screen;
+        if ($screen) {
+            my ($screenWidth, $screenHeight) =
+                ($screen->get_width, $screen->get_height);
+            if ($screenWidth > 0 && $screenHeight > 0) {
+                # Preferir ~65% del ancho y ~73% del alto disponible.
+                # Evitar ventanas gigantes incluso en monitores muy grandes.
+                $favWidth = int($screenWidth * 0.65);
+                $favHeight = int($screenHeight * 0.73);
+                $favWidth = 2000 if $favWidth > 2000;
+                $favHeight = 1350 if $favHeight > 1350;
+                $favWidth = 760 if $favWidth < 760;
+                $favHeight = 560 if $favHeight < 560;
+                # Mantener márgenes para marco y barra de tareas de Windows.
+                my $maxWidth = $screenWidth - 100;
+                my $maxHeight = $screenHeight - 130;
+                $favWidth = $maxWidth if $maxWidth > 0 && $favWidth > $maxWidth;
+                $favHeight = $maxHeight if $maxHeight > 0 && $favHeight > $maxHeight;
+            }
+        }
+        1;
+    } or warn "JavKT9: no se pudo detectar el monitor para Favoritos: $@";
+    $dialog->set_default_size($favWidth, $favHeight);
+    $dialog->set_resizable(1);
     # P11.6: theme only; safe fallback to stock dialog when styling is unavailable.
     eval {
         require GCJavDialogSkins;
@@ -21,11 +48,8 @@ sub show {
     } or warn "P11.6 favorites appearance: $@";
     my $area = $dialog->get_content_area;
     my $notebook = Gtk3::Notebook->new;
-    my $suggested = {};
-    if ($film && ref($film) eq 'HASH') {
-        require GCJavPersonFavoritesAdapter;
-        $suggested = GCJavPersonFavoritesAdapter::people_from_film($film);
-    }
+    # RC1-998: keep navigation separate from modal dialog lifetime.
+    my $navigate_to;
     $area->pack_start($notebook, 1, 1, 8);
     for my $tab (['actors','Actores favoritos'], ['directors','Directores favoritos']) {
         my ($kind,$title) = @$tab;
@@ -38,6 +62,7 @@ sub show {
             'Nombre', $renderer, text => 0));
         my $scroll = Gtk3::ScrolledWindow->new;
         $scroll->set_policy('automatic','automatic');
+        $scroll->set_min_content_height(200);
         $scroll->add($view);
         $vbox->pack_start($scroll,1,1,0);
         my $matches_label = Gtk3::Label->new('Seleccioná una persona para ver sus películas en la colección');
@@ -51,7 +76,7 @@ sub show {
         }
         my $films_scroll = Gtk3::ScrolledWindow->new;
         $films_scroll->set_policy('automatic','automatic');
-        $films_scroll->set_min_content_height(130);
+        $films_scroll->set_min_content_height(190);
         $films_scroll->add($films_view);
         $vbox->pack_start($films_scroll,1,1,0);
 
@@ -71,8 +96,9 @@ sub show {
                     next unless ref($r) eq 'HASH';
                     my $rid=defined($r->{id}) && !ref($r->{id}) ? $r->{id} : '';
                     my $rtitle=defined($r->{title}) && !ref($r->{title}) ? $r->{title} : '';
-                    if ((length($wanted_id) && $rid eq $wanted_id) ||
-                        (length($wanted_title) && $rtitle eq $wanted_title)) {
+                    if ((length($wanted_id) || length($wanted_title)) &&
+                        (!length($wanted_id) || $rid eq $wanted_id) &&
+                        (!length($wanted_title) || $rtitle eq $wanted_title)) {
                         $record=$r; last;
                     }
                 }
@@ -85,8 +111,9 @@ sub show {
                     next unless ref($r) eq 'HASH';
                     my $rid=defined($r->{id}) && !ref($r->{id}) ? $r->{id} : '';
                     my $rtitle=defined($r->{title}) && !ref($r->{title}) ? $r->{title} : '';
-                    if ((length($wanted_id) && $rid eq $wanted_id) ||
-                        (length($wanted_title) && $rtitle eq $wanted_title)) {
+                    if ((length($wanted_id) || length($wanted_title)) &&
+                        (!length($wanted_id) || $rid eq $wanted_id) &&
+                        (!length($wanted_title) || $rtitle eq $wanted_title)) {
                         $target=$i; last;
                     }
                 }
@@ -222,13 +249,16 @@ sub show {
                 $body->pack_start($cover_box,0,0,0);
                 $body->pack_start($grid,1,1,0);
                 $box->pack_start($body,1,1,0);
+                # GTK3 bindings may return either the enum nickname or the integer.
+                my $go = 0;
+                my $go_button = $preview->get_widget_for_response('apply');
+                $go_button->signal_connect(clicked => sub { $go = 1; }) if $go_button;
                 $preview->show_all;
                 my $response=$preview->run;
                 $preview->destroy;
-                if ($response eq 'apply') {
+                if ($go || (defined($response) && ($response eq 'apply' || $response eq '-10'))) {
                     die "No se encontró la película en la vista actual" unless defined $target;
-                    $parent->{items}->display($target);
-                    $parent->{itemsView}->select($target,1);
+                    $navigate_to = $target;
                     $dialog->response('close');
                 }
                 1;
@@ -293,43 +323,12 @@ sub show {
         $row->pack_start($add,0,0,0);
         $row->pack_start($remove,0,0,0);
         $vbox->pack_start($row,0,0,0);
-        my @star_buttons;
-        if ($suggested->{$kind} && @{$suggested->{$kind}}) {
-            my $hint = Gtk3::Label->new('Personas de la pelicula seleccionada (clic para marcar o desmarcar):');
-            $hint->set_xalign(0);
-            $vbox->pack_start($hint,0,0,0);
-            for my $person (@{$suggested->{$kind}}) {
-                my $button = Gtk3::Button->new;
-                $button->set_halign('start');
-                my $update_star = sub {
-                    my $marked = $store->is_favorite($kind,$person);
-                    $button->set_label(($marked ? '★  ' : '☆  ') . $person);
-                };
-                push @star_buttons, $update_star;
-                $button->signal_connect(clicked => sub {
-                    eval {
-                        my $marked = $store->is_favorite($kind,$person);
-                        $store->set_favorite($kind,$person,!$marked);
-                        $update_star->();
-                        $model->clear;
-                        for my $name (@{$store->list($kind)}) {
-                            my $iter = $model->append;
-                            $model->set($iter, 0, $name);
-                        }
-                        1;
-                    } or _error($dialog,$@);
-                });
-                eval { $update_star->(); 1 } or _error($dialog,$@);
-                $vbox->pack_start($button,0,0,0);
-            }
-        }
         my $refresh = sub {
             $model->clear;
             for my $name (@{$store->list($kind)}) {
                 my $iter = $model->append;
                 $model->set($iter, 0, $name);
             }
-            for my $update (@star_buttons) { $update->(); }
         };
         $add->signal_connect(clicked => sub {
             my $name = $entry->get_text;
@@ -351,6 +350,20 @@ sub show {
     $dialog->show_all;
     $dialog->run;
     $dialog->destroy;
+    if (defined $navigate_to) {
+        eval {
+            # Use the main window's normal display path to save pending edits.
+            $parent->display($navigate_to);
+            my $view = $parent->{itemsView};
+            $view->select($navigate_to, 1);
+            my $selected = $view->getCurrentItems;
+            die "La ficha no esta visible en la lista actual; quite los filtros e intente nuevamente."
+                unless ref($selected) eq 'ARRAY' && grep { defined($_) && $_ == $navigate_to } @$selected;
+            $view->checkLock if $view->can('checkLock');
+            $view->showCurrent if $view->can('showCurrent');
+            1;
+        } or _error($parent, $@);
+    }
 }
 sub _error {
     my ($parent,$message)=@_;
