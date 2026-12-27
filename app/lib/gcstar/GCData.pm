@@ -895,40 +895,62 @@ use strict;
 
     sub movePictures
     {
-        my ($self) = @_;
-        eval {
+        my ($self, $originalsToRemove) = @_;
+        my (@created, @updates, %originals);
+        my $ok = eval {
             mkpath localName($self->{newImagesDirectory});
-            my $file;
             my $dataFile = $self->{previousFile} ? $self->{previousFile}  : $self->{options}->file;
-            foreach (@{$self->getItemsListFiltered})
+            foreach my $item (@{$self->getItemsListFiltered})
             {
-                foreach my $pic(@{$self->{model}->{fieldsImage}})
+                foreach my $pic (@{$self->{model}->{fieldsImage}})
                 {
-                    $file = GCUtils::getDisplayedImage($_->{$pic},
-                                                       '',
-                                                       $dataFile);
+                    my $file = GCUtils::getDisplayedImage($item->{$pic}, '', $dataFile);
                     # Not moving picture if it is not in the previous directory
                     next if !$file;
                     next if ! exists $self->{oldImagesDirectory}->{Cwd::realpath(localName(dirname($file)))};
                     (my $suffix = $file) =~ s/.*?(\.[^.]*)$/$1/;
-                    my $new = 
-                        $self->{parent}->getUniqueImageFileName(
-                            $suffix, 
-                            $_->{$self->{model}->{commonFields}->{title}});
-                    if ($self->{copyImagesWhenChangingDir})
-                    {
-                        copy localName($file), localName($new);
-                    }
-                    else
-                    {
-                        move localName($file), localName($new);
-                    }
-                    $_->{$pic} = $new;
+                    my $new = $self->{parent}->getUniqueImageFileName(
+                        $suffix, $item->{$self->{model}->{commonFields}->{title}});
+                    my $source = localName($file);
+                    my $target = localName($new);
+                    die "Image destination already exists: $target"
+                        if -e $target || -l $target;
+
+                    # Copy first, even in move mode. The saved collection may
+                    # still depend on the original until its backend succeeds.
+                    push @created, $target;
+                    copy($source, $target)
+                        or die "Cannot copy image '$source' to '$target': $!";
+                    push @updates, [$item, $pic, $new];
+                    $originals{$source} = 1;
                 }
             }
+            1;
         };
+        if (!$ok)
+        {
+            my $error = $@ || 'Cannot transfer images';
+            # Only remove destinations created by this attempt. Originals and
+            # field values have not changed, allowing the operation to retry.
+            foreach my $target (reverse @created)
+            {
+                if (-f $target || -l $target)
+                {
+                    unlink($target) or warn "Cannot remove incomplete image '$target': $!";
+                }
+            }
+            return $error;
+        }
+
+        foreach my $update (@updates)
+        {
+            $update->[0]->{$update->[1]} = $update->[2];
+        }
+        if (!$self->{copyImagesWhenChangingDir} && $originalsToRemove)
+        {
+            push @$originalsToRemove, keys %originals;
+        }
         $self->{previousFile} = 0;
-        return $@ if $@;
         $self->displayCurrent;
         $self->{newImagesDirectory} = undef;
         $self->{copyImagesWhenChangingDir} = 0;
@@ -950,7 +972,8 @@ use strict;
         $self->updateSelectedItemInfoFromPanel if ($self->{currentItem} > -1);
 
         # TODO : Use progress bar for this operation also
-        my $moveError = $self->movePictures
+        my @originalsToRemove;
+        my $moveError = $self->movePictures(\@originalsToRemove)
             if $self->{newImagesDirectory};
         return (0, ['SaveError', $moveError])
             if $moveError;
@@ -986,6 +1009,16 @@ use strict;
         if ($result->{error})
         {
             return (0, $result->{error});
+        }
+        # Only the move-mode originals are eligible for deletion, and only
+        # after the backend confirms the new collection was saved. On failure
+        # keep both copies; an extra image is safer than losing the original.
+        foreach my $source (@originalsToRemove)
+        {
+            if (-f $source || -l $source)
+            {
+                unlink($source) or warn "Cannot remove original image '$source': $!";
+            }
         }
         $self->{parent}->removeUpdatedMark;
 
