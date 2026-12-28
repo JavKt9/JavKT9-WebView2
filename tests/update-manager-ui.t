@@ -148,8 +148,17 @@ subtest 'worker data rejected when wrong channel, schema, status or version' => 
 }
 {
     package Glib::Timeout;
-    our @callbacks;
-    sub add { push @callbacks,$_[2]; scalar @callbacks }
+    our (@callbacks,@delays);
+    sub add { push @delays,$_[1]; push @callbacks,$_[2]; scalar @callbacks }
+}
+{
+    package UpdateFixtureOwner;
+    sub new { bless {signals=>{}},shift }
+    sub signal_connect { $_[0]->{signals}{$_[1]}=$_[2] }
+    sub destroy {
+        my $self=shift;
+        $self->{signals}{destroy}->($self) if $self->{signals}{destroy};
+    }
 }
 
 subtest 'dialog appears immediately, avoids duplicate checks, shows result' => sub {
@@ -238,7 +247,134 @@ subtest 'packaged and missing identity, worker launch errors are handled' => sub
     is($starts,1,'experimental worker attempted');
     $d->destroy;
 };
-subtest 'menu exposes a manual action without loading UI at startup' => sub {
+subtest 'automatic check is delayed, once per session, and silent unless genuinely newer' => sub {
+    no warnings 'redefine';
+    local $ENV{GCJAV_ROOT}=$root;
+    my ($starts,$result)=(0,undef);
+    local *GCJavUpdateUI::_start_job=sub { $starts++; return {} };
+    local *GCJavUpdateUI::_poll_job=sub { $result };
+    local *GCJavUpdateUI::_cancel_job=sub {};
+    for my $status (qw(stable_unavailable same_version local_newer http_error network_error
+                       not_stable invalid_response worker_error cancelled)) {
+        my $owner=UpdateFixtureOwner->new;
+        my $dialogs=scalar @Gtk3::MessageDialog::created;
+        my $timers=scalar @Glib::Timeout::callbacks;
+        my $before=$starts;
+        $result=undef;
+        GCJavUpdateUI->schedule($owner,1);
+        is($starts,$before,'no request at menu construction');
+        is($Glib::Timeout::delays[-1],10000,'startup delay is ten seconds');
+        GCJavUpdateUI->schedule($owner,1);
+        is(scalar @Glib::Timeout::callbacks,$timers+1,'one startup timer');
+        my $scheduled=$Glib::Timeout::callbacks[-1];
+        is($scheduled->(),0,'startup timer is one shot');
+        is($starts,$before+1,'one asynchronous check');
+        is(scalar @Gtk3::MessageDialog::created,$dialogs,'no checking window at startup');
+        my $poll=$Glib::Timeout::callbacks[-1];
+        $result={status=>$status,latest_version=>'0.9.9'};
+        is($poll->(),0,'worker timer stops');
+        is(scalar @Gtk3::MessageDialog::created,$dialogs,"$status produced no popup");
+        ok(!exists $owner->{gcjavUpdateState},'silent result clears state');
+        GCJavUpdateUI->show($owner,1,1);
+        is($starts,$before+1,'automatic repeat refused');
+    }
+};
+
+subtest 'new stable notification recommends the official channel, never installs' => sub {
+    no warnings 'redefine';
+    local $ENV{GCJAV_ROOT}=$root;
+    my $result;
+    local *GCJavUpdateUI::_start_job=sub { {} };
+    local *GCJavUpdateUI::_poll_job=sub { $result };
+    local *GCJavUpdateUI::_cancel_job=sub {};
+    my $owner=UpdateFixtureOwner->new;
+    my $dialogs=scalar @Gtk3::MessageDialog::created;
+    GCJavUpdateUI->schedule($owner,1);
+    $Glib::Timeout::callbacks[-1]->();
+    is(scalar @Gtk3::MessageDialog::created,$dialogs,'no window while waiting');
+    $result={status=>'reference_newer',latest_version=>'1.2.3'};
+    is($Glib::Timeout::callbacks[-1]->(),0,'poll completes');
+    is(scalar @Gtk3::MessageDialog::created,$dialogs+1,'one new-release popup');
+    my $d=$Gtk3::MessageDialog::created[-1];
+    is($d->{title},'Nueva versión disponible','localized notification title');
+    like($d->{properties}{'secondary-text'},qr/1\.2\.3.*Recomendamos actualizar.*canal oficial/s,'version and recommendation');
+    like($d->{properties}{'secondary-text'},qr/experimental.*no se instalará nada/s,'experimental restriction visible');
+    is_deeply($d->{button},['Cerrar','close'],'only close button');
+    $d->destroy;
+    GCJavUpdateUI->show($owner,1,1);
+    is(scalar @Gtk3::MessageDialog::created,$dialogs+1,'no repeated automatic popup during session');
+};
+
+subtest 'manual check before or during startup check never duplicates a worker' => sub {
+    no warnings 'redefine';
+    local $ENV{GCJAV_ROOT}=$root;
+    my ($starts,$result)=(0,undef);
+    local *GCJavUpdateUI::_start_job=sub { $starts++; return {} };
+    local *GCJavUpdateUI::_poll_job=sub { $result };
+    local *GCJavUpdateUI::_cancel_job=sub {};
+    my $owner=UpdateFixtureOwner->new;
+    GCJavUpdateUI->schedule($owner,0);
+    my $scheduled=$Glib::Timeout::callbacks[-1];
+    GCJavUpdateUI->show($owner,0);
+    my $d=$Gtk3::MessageDialog::created[-1];
+    $result={status=>'same_version',latest_version=>'0.9.9.1'};
+    $Glib::Timeout::callbacks[-1]->();
+    $d->destroy;
+    $scheduled->();
+    is($starts,1,'manual completion suppresses delayed automatic request');
+
+    $result=undef;
+    $owner=UpdateFixtureOwner->new;
+    GCJavUpdateUI->schedule($owner,0);
+    $Glib::Timeout::callbacks[-1]->();
+    my $poll=$Glib::Timeout::callbacks[-1];
+    GCJavUpdateUI->show($owner,0);
+    is($starts,2,'manual joins background worker without starting another');
+    $d=$Gtk3::MessageDialog::created[-1];
+    like($d->{properties}{'secondary-text'},qr/Checking official/,'existing check shown on request');
+    $result={status=>'stable_unavailable'};
+    $poll->();
+    like($d->{properties}{'secondary-text'},qr/No stable release/,'manual receives real shared result');
+    $d->destroy;
+};
+
+subtest 'startup refuses packaged or unknown roots and cancels on window destruction' => sub {
+    no warnings 'redefine';
+    local $ENV{GCJAV_ROOT}=$root;
+    my ($starts,$cancels,$result)=(0,0,undef);
+    local *GCJavUpdateUI::_start_job=sub { $starts++; return {} };
+    local *GCJavUpdateUI::_poll_job=sub { $result };
+    local *GCJavUpdateUI::_cancel_job=sub { $cancels++ };
+    my $timers=scalar @Glib::Timeout::callbacks;
+    write_raw($manifest,'fixture');
+    unlink $marker or die $!;
+    GCJavUpdateUI->schedule(UpdateFixtureOwner->new,0);
+    is(scalar @Glib::Timeout::callbacks,$timers,'no Store timer');
+    unlink $manifest or die $!;
+    GCJavUpdateUI->schedule(UpdateFixtureOwner->new,0);
+    is(scalar @Glib::Timeout::callbacks,$timers,'no unidentified timer');
+    write_raw($marker,"JavKT9-Experimental1000\r\n");
+
+    my $owner=UpdateFixtureOwner->new;
+    GCJavUpdateUI->schedule($owner,0);
+    my $scheduled=$Glib::Timeout::callbacks[-1];
+    $owner->destroy;
+    $scheduled->();
+    is($starts,0,'closed window prevents delayed launch');
+
+    $owner=UpdateFixtureOwner->new;
+    GCJavUpdateUI->schedule($owner,0);
+    $Glib::Timeout::callbacks[-1]->();
+    my $poll=$Glib::Timeout::callbacks[-1];
+    my $dialogs=scalar @Gtk3::MessageDialog::created;
+    $owner->destroy;
+    is($cancels,1,'closing main window cancels silent worker');
+    $result={status=>'reference_newer',latest_version=>'1.2.3'};
+    $poll->();
+    is(scalar @Gtk3::MessageDialog::created,$dialogs,'no popup after window closed');
+};
+
+subtest 'menu exposes manual action with stock icon and guarded delayed scheduling' => sub {
     my $menu="$FindBin::Bin/../app/lib/gcstar/GCMenu.pm";
     open my $fh,'<:raw',$menu or die $!;
     my $source=do {local $/; <$fh>};
@@ -247,7 +383,11 @@ subtest 'menu exposes a manual action without loading UI at startup' => sub {
     ok(defined($block),'manual update action installed');
     like($block,qr/Check for updates/,'English label');
     like($block,qr/Buscar actualizaciones/,'Spanish label');
-    like($block,qr/signal_connect\('activate'.*?require GCJavUpdateUI;.*?GCJavUpdateUI->show/s,'UI loaded only on activation');
+    like($block,qr/signal_connect\('activate'.*?require GCJavUpdateUI;.*?GCJavUpdateUI->show/s,'manual action uses update UI');
+    like($block,qr/Gtk3::ImageMenuItem->new_with_mnemonic/,'native image menu item');
+    like($block,qr/new_from_stock\('gtk-refresh', 'menu'\)/,'native update icon');
+    like($block,qr/set_always_show_image\(1\)/,'icon always visible');
+    like($source,qr/eval\s*\{\s*require GCJavUpdateUI;\s*GCJavUpdateUI->schedule/s,'startup schedules safely');
     unlike($block,qr/GCUpdater|GCRealUpdater|downloadFile/,'no inherited updater or direct download');
 };
 done_testing;

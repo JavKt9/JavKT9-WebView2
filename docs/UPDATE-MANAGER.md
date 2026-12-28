@@ -1,4 +1,4 @@
-# JavKT9 Update Manager — fases 1 y 2 (experimental)
+# JavKT9 Update Manager — fases 1 a 3 (experimental)
 
 El actualizador heredado de GCstar está deshabilitado. El módulo
 `GCJavUpdateManager.pm` añade únicamente una comprobación manual de metadatos
@@ -49,7 +49,7 @@ actualización. No hay una opción de pre-release en esta fase.
 
 ## Fase 2: consulta manual en Ayuda
 
-El menú carga `GCJavUpdateUI.pm` únicamente al activarse. Se reconoce la
+El menú carga el módulo opcional `GCJavUpdateUI.pm` sin impedir el arranque si falla. Se reconoce la
 copia experimental por el marcador local `JavKT9-TestProfile.txt` con
 valor `JavKT9-Experimental1000`, usando la versión base de aplicación
 0.9.9.1-rc.1. Una ruta WindowsApps (incluida su ruta resuelta) siempre
@@ -74,8 +74,30 @@ el proceso anterior. El límite de espera visual es aproximadamente
 La prueba de proceso nativo en Windows fue satisfactoria. La prueba de
 integración automatizada utiliza un worker real con datos sintéticos y
 widgets GTK simulados. Sigue pendiente verificar el menú y la consulta
-desde la aplicación real en Windows. No se activa ninguna consulta
-automática ni se ofrece instalación de versiones.
+desde la aplicación real en Windows. No se ofrece instalación de versiones.
+
+## Fase 3: notificación automática e icono en Ayuda
+
+A petición del usuario, la edición experimental programa una sola consulta
+silenciosa diez segundos después de construir el menú principal. El mismo
+worker que utiliza la opción manual realiza la petición fuera del hilo GTK.
+Si se realizó una consulta manual antes del temporizador, se omite la
+automática; abrir Ayuda durante una consulta automática reutiliza ese worker.
+Se cancela al cerrar la ventana principal. No hay consultas para identidades
+desconocidas ni instalaciones de Store.
+
+Solo una release estable más reciente que la versión base de referencia
+produce una notificación. Se muestra su versión y se recomienda actualizar
+mediante el canal oficial cuando exista el paquete correspondiente. No se
+ofrecen descargas ni se modifican instalaciones. Si no hay actualización,
+la versión local es más nueva o se produce un error, no aparece un popup
+automático. El aviso se limita a una vez por sesión, no se guarda historial
+de avisos entre arranques. La opción manual permanece disponible y utiliza
+el icono nativo de refresco del tema GTK.
+
+Esta notificación es experimental; para una distribución definitiva todavía
+se necesita identificar la versión de aplicación y el canal real desde el
+lanzador, y verificar los paquetes instalables antes de ofrecer una descarga.
 
 ## Pendiente antes de distribuir un actualizador
 

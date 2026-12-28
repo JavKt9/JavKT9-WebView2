@@ -1039,11 +1039,14 @@ use strict;
             $window->help();
         }, $self->{parent});
         $self->{menuHelp}->append($help);
-        # JavKT9: manual release discovery; load the experimental UI only on click.
+        # JavKT9: manual release discovery and delayed silent notification.
         my $updateLang = eval { $parent->{options}->lang } || '';
         my $updateEs = $updateLang =~ /^(?:es(?:[_-]|$)|spanish)/i;
-        my $updates = Gtk3::MenuItem->new_with_label(
+        my $updates = Gtk3::ImageMenuItem->new_with_mnemonic(
             $updateEs ? 'Buscar actualizaciones...' : 'Check for updates...');
+        my $updateImage = Gtk3::Image->new_from_stock('gtk-refresh', 'menu');
+        $updates->set_image($updateImage);
+        $updates->set_always_show_image(1);
         $updates->signal_connect('activate' => sub {
             my $ok = eval {
                 require GCJavUpdateUI;
@@ -1061,6 +1064,12 @@ use strict;
             }
         });
         $self->{menuHelp}->append($updates);
+        # Loading the optional module cannot prevent ordinary startup.
+        # schedule() never performs a network request on the GTK thread.
+        eval {
+            require GCJavUpdateUI;
+            GCJavUpdateUI->schedule($parent, $updateEs);
+        };
         my $plugins = Gtk3::MenuItem->new_with_mnemonic($parent->{lang}->{MenuAllPlugins});
         $plugins->set_accel_path('<main>/Help/Plugins');
         $plugins->signal_connect ('activate' => sub {
