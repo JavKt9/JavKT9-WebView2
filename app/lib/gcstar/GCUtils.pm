@@ -601,7 +601,12 @@ sub downloadFile
             $browser->cookie_jar(HTTP::Cookies::Netscape->new(
                 'file' => $settings->{options}->cookieJar));
             $browser->agent($settings->{agent});
-            $browser->ssl_opts(verify_hostname => 0);
+            # Always verify the TLS certificate chain and the expected host.
+            # SSL_verify_mode 1 is SSL_VERIFY_PEER. Never retry without TLS
+            # verification if the certificate or trust store is invalid.
+            $browser->ssl_opts(verify_hostname => 1, SSL_verify_mode => 1);
+            # An HTTPS download must remain HTTPS even during redirects.
+            $browser->protocols_allowed(['https']) if $url =~ m{\Ahttps://}i;
             $browser->default_headers->referer($url);
             #$browser->get($url, ':content_file' => $dest);
             $response = $browser->get($url);
