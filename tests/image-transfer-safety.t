@@ -24,7 +24,7 @@ die "Cannot locate movePictures and save" unless defined $methods;
     package GCItems;
     use File::Copy qw(copy move);
     use File::Path qw(mkpath);
-    use File::Basename qw(dirname);
+    use File::Basename qw(dirname basename);
     sub localName { $_[0] }
     sub getItemsListFiltered { $_[0]->{itemArray} }
     sub displayCurrent {}
@@ -37,7 +37,13 @@ die $@ unless $loaded;
 
 {
     package ImageTransferTestParent;
-    sub getUniqueImageFileName { shift @{$_[0]->{destinations}} }
+    sub getUniqueImageFileName {
+        my ($self,$suffix) = @_;
+        return shift @{$self->{destinations}} unless $self->{derive_suffix_paths};
+        push @{$self->{suffixes}}, $suffix;
+        my $index = scalar @{$self->{suffixes}};
+        return File::Spec->catfile($self->{dest_dir}, "cover-$index".$suffix);
+    }
     sub endProgress {}
     sub removeUpdatedMark { $_[0]->{marked_saved} = 1 }
 }
@@ -72,11 +78,17 @@ sub contents {
 sub fixture {
     my (%args) = @_;
     my $root = tempdir(CLEANUP => 1);
-    my $old = File::Spec->catdir($root, 'original');
+    my $old = File::Spec->catdir($root, $args{name_variants} ? 'original.with.dot' : 'original');
     my $new = File::Spec->catdir($root, 'destination');
     make_path($old, $new);
     my @src = map { File::Spec->catfile($old, "cover-$_.jpg") } 1, 2;
     my @dst = map { File::Spec->catfile($new, "cover-$_.jpg") } 1, 2;
+    if ($args{name_variants}) {
+        @src = (File::Spec->catfile($old, 'cover-without-extension'),
+                File::Spec->catfile($old, 'cover.with.dots.PNG'));
+        @dst = (File::Spec->catfile($new, 'cover-1'),
+                File::Spec->catfile($new, 'cover-2.PNG'));
+    }
     put_file($src[0], 'fixture-one');
     put_file($src[1], 'fixture-two');
     my $bad = File::Spec->catfile($new, 'missing-directory', 'bad.jpg');
@@ -88,7 +100,8 @@ sub fixture {
         { title => 'Record 1', image => $refs[0] },
         { title => 'Record 2', image => $refs[1] },
     ];
-    my $parent = bless {destinations => \@planned}, 'ImageTransferTestParent';
+    my $parent = bless {destinations => \@planned, derive_suffix_paths => $args{name_variants},
+                        dest_dir => $new, suffixes => []}, 'ImageTransferTestParent';
     my $backend = bless {originals => \@src, calls => 0, fail => $args{backend_fail}},
         'ImageTransferTestBackend';
     my $old_gcs = File::Spec->catfile($root, 'old.gcs');
@@ -101,7 +114,7 @@ sub fixture {
         oldImagesDirectory => {Cwd::realpath($old) => 1},
         copyImagesWhenChangingDir => $args{copy} || 0,
     }, 'GCItems';
-    return ($instance, \@src, \@dst, $old_gcs, $backend);
+    return ($instance, \@src, \@dst, $old_gcs, $backend, $root);
 }
 sub refs { [map { $_->{image} } @{$_[0]->{itemArray}}] }
 
@@ -203,5 +216,36 @@ subtest 'partial copy failure removes only the new partial file' => sub {
     ok(!-e $d->[0] && !-e $d->[1], 'complete and partial staged copies removed');
     is_deeply(refs($i), $s, 'references unchanged');
     is($b->{calls},0,'backend not invoked');
+};
+subtest 'extensionless image in a dotted directory, copy mode' => sub {
+    my ($i,$s,$d,undef,$b) = fixture(copy=>1, name_variants=>1);
+    my ($ok) = $i->save;
+    ok($ok,'save succeeded');
+    is_deeply($i->{parent}{suffixes},['','.PNG'],'only basename extension is used');
+    is_deeply(refs($i),$d,'new references use valid filenames');
+    is(contents($d->[0]),'fixture-one','extensionless image copied');
+    is(contents($d->[1]),'fixture-two','uppercase extension preserved');
+    ok(-f $s->[0] && -f $s->[1],'originals retained');
+};
+subtest 'relative temporary image without extension, first save' => sub {
+    my ($i,$s,$d,undef,$b,$root) = fixture(name_variants=>1);
+    my $cwd = Cwd::getcwd();
+    my $program = File::Spec->catdir($root,'program');
+    make_path($program);
+    $i->{itemArray}[0]{image} = '../original.with.dot/cover-without-extension';
+    $i->{itemArray}[1]{image} = '../original.with.dot/cover.with.dots.PNG';
+    chdir($program) or die "Cannot enter fixture program directory: $!";
+    my ($ok,$error);
+    my $ran = eval { ($ok,$error) = $i->save; 1 };
+    my $exception = $@;
+    chdir($cwd) or die "Cannot restore working directory: $!";
+    die $exception unless $ran;
+    ok($ok,'first save succeeded');
+    is_deeply($i->{parent}{suffixes},['','.PNG'],'relative directories never enter a suffix');
+    is_deeply(refs($i),$d,'references point to newly stored images');
+    is(contents($d->[0]),'fixture-one','extensionless image stored');
+    is(contents($d->[1]),'fixture-two','image with extension stored');
+    ok($b->{originals_present_at_save},'temporary originals preserved until backend save');
+    ok(!-e $s->[0] && !-e $s->[1],'temporary originals removed after success');
 };
 done_testing;

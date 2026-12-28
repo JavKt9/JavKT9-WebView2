@@ -908,7 +908,11 @@ use strict;
                     # Not moving picture if it is not in the previous directory
                     next if !$file;
                     next if ! exists $self->{oldImagesDirectory}->{Cwd::realpath(localName(dirname($file)))};
-                    (my $suffix = $file) =~ s/.*?(\.[^.]*)$/$1/;
+                    # The directory path can contain dots (or start with ../),
+                    # and downloaded temporary pictures can have no extension.
+                    # Extract only the extension from the final file name.
+                    my ($suffix) = basename($file) =~ /[^.](\.[^.]+)\z/;
+                    $suffix = '' unless defined $suffix;
                     my $new = $self->{parent}->getUniqueImageFileName(
                         $suffix, $item->{$self->{model}->{commonFields}->{title}});
                     my $source = localName($file);
