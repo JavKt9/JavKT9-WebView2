@@ -125,21 +125,14 @@ setlocale(LC_ALL, $lang);
 
 sub usage
 {
-    print "Usage: $0 [-u UPDATE-OPTIONS] [-x EXECUTE-OPTIONS] [FILENAME]
+    print "Usage: $0 [-x EXECUTE-OPTIONS] [FILENAME]
 
 Launch GCstar, a personal collection manager. Without any option, it will open
 FILENAME if specified or the previously opened file.
 
-Update options:
+Legacy update option:
 
-  -u, --update                 Tell GCstar to look for available updates
-  -a, --all                    Update all components
-  -c, --collection             Update collection models
-  -w, --website                Update plugins to download information
-  -i, --import                 Update plugins to import data
-  -e, --export                 Update plugins to export data
-  -l, --lang                   Update translations
-  -n, --noproxy                Don't ask for a proxy
+  -u, --update                 Disabled in JavKT9. Use official JavKT9 releases.
 
 Execute options:
 
@@ -212,23 +205,9 @@ foreach (keys %$toBeUpdated)
 
 if ($update)
 {
-    eval '
-        use GCUpdater;
-        use GCLang;
-        ';
-    my $langContainer = $GCLang::langs{$options->lang};
-    $toBeUpdated->{all} = 1 if !$atLeastOne;
-    $toBeUpdated->{models} = defined($collection);
-    $toBeUpdated->{plugins} = defined($website);
-    $toBeUpdated->{import} = defined($import);
-    $toBeUpdated->{export} = defined($export);
-    my $updater = new GCTextUpdater($langContainer,
-                                    $ENV{GCS_LIB_DIR},
-                                    $toBeUpdated,
-                                    $noProxy,
-                                    $VERSION);
-    $updater->update;
-    exit 0;
+    # Never invoke the upstream GCstar updater from JavKT9.
+    print STDERR "The legacy GCstar updater is disabled in JavKT9. Use official JavKT9 releases.\n";
+    exit 1;
 }
 elsif ($execute)
 {
