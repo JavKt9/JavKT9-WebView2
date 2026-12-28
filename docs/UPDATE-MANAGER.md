@@ -1,4 +1,4 @@
-# JavKT9 Update Manager — fase 1 (experimental)
+# JavKT9 Update Manager — fases 1 y 2 (experimental)
 
 El actualizador heredado de GCstar está deshabilitado. El módulo
 `GCJavUpdateManager.pm` añade únicamente una comprobación manual de metadatos
@@ -9,8 +9,9 @@ ejecuta comprobaciones automáticas.
 ## Contrato local
 
 El llamador debe suministrar el canal de distribución y la versión de
-aplicación desde una fuente local fiable. La integración automática con el
-lanzador, los metadatos de empaquetado y el menú de JavKT9 sigue pendiente.
+aplicación desde una fuente local fiable. La integración automática con el lanzador y los metadatos de empaquetado
+sigue pendiente. La opción manual de Ayuda se implementa en fase 2 para
+la copia experimental identificada por su marcador local.
 
 - `github`: consultar la release estable marcada como última en el
   repositorio oficial, compararla numéricamente con la versión local y
@@ -46,11 +47,35 @@ puede significar repositorio inaccesible. No significa que el programa
 esté actualizado. Errores HTTP o de red nunca producen una sugerencia de
 actualización. No hay una opción de pre-release en esta fase.
 
+## Fase 2: consulta manual en Ayuda
+
+El menú carga `GCJavUpdateUI.pm` únicamente al activarse. Se reconoce la
+copia experimental por el marcador local `JavKT9-TestProfile.txt` con
+valor `JavKT9-Experimental1000`, usando la versión base de aplicación
+0.9.9.1-rc.1. Una ruta WindowsApps, un manifiesto de paquete o una
+identidad desconocida no ejecutan el worker.
+
+La consulta se realiza mediante un proceso Perl nativo de Windows
+(`system(1, ...)` y `waitpid(..., WNOHANG)`) y un temporizador GLib.
+No requiere añadir los ejecutables auxiliares GSpawn, ausentes del
+entorno de pruebas. El resultado se escribe exclusivamente en un
+directorio temporal privado y se lee después de recoger el proceso.
+No se muestran enlaces proporcionados por el servidor. La ventana
+puede cerrarse, la consulta se cancela y no se inicia otra hasta recoger
+el proceso anterior. El límite de espera visual es aproximadamente
+30 segundos con el bucle de eventos activo.
+
+La prueba de proceso nativo en Windows fue satisfactoria. La prueba de
+integración automatizada utiliza un worker real con datos sintéticos y
+widgets GTK simulados. Sigue pendiente verificar el menú y la consulta
+desde la aplicación real en Windows. No se activa ninguna consulta
+automática ni se ofrece instalación de versiones.
+
 ## Pendiente antes de distribuir un actualizador
 
-1. Validar este módulo en el runtime Perl real de Windows.
+1. Validar el menú y el worker integrado en el runtime real de Windows.
 2. Establecer identidad de canal y versión de aplicación durante el empaquetado.
-3. Añadir comprobación manual en la interfaz sin bloquear el hilo principal.
+3. Extender la interfaz a las distribuciones definitivas y revisar su accesibilidad.
 4. Diseñar y verificar el sistema de confianza para paquetes completos
    de GitHub: firma y editor esperados, integridad, versión, canal,
    compatibilidad y recuperación. No instalar automáticamente ni sobrescribir

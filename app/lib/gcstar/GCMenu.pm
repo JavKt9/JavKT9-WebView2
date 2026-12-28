@@ -1039,6 +1039,28 @@ use strict;
             $window->help();
         }, $self->{parent});
         $self->{menuHelp}->append($help);
+        # JavKT9: manual release discovery; load the experimental UI only on click.
+        my $updateLang = eval { $parent->{options}->lang } || '';
+        my $updateEs = $updateLang =~ /^(?:es(?:[_-]|$)|spanish)/i;
+        my $updates = Gtk3::MenuItem->new_with_label(
+            $updateEs ? 'Buscar actualizaciones...' : 'Check for updates...');
+        $updates->signal_connect('activate' => sub {
+            my $ok = eval {
+                require GCJavUpdateUI;
+                GCJavUpdateUI->show($self->{parent}, $updateEs);
+                1;
+            };
+            if (!$ok)
+            {
+                my $error = Gtk3::MessageDialog->new(
+                    $self->{parent}, ['modal'], 'error', 'ok',
+                    $updateEs ? 'No se pudo iniciar el comprobador de actualizaciones.'
+                              : 'Could not start the update checker.');
+                $error->run;
+                $error->destroy;
+            }
+        });
+        $self->{menuHelp}->append($updates);
         my $plugins = Gtk3::MenuItem->new_with_mnemonic($parent->{lang}->{MenuAllPlugins});
         $plugins->set_accel_path('<main>/Help/Plugins');
         $plugins->signal_connect ('activate' => sub {
