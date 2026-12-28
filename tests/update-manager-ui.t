@@ -63,19 +63,36 @@ sub finish_job {
     die "Worker fixture timed out";
 }
 
-subtest 'identify only authorized experimental copy; Store takes precedence' => sub {
+subtest 'identify copied manifest correctly; WindowsApps always takes precedence' => sub {
     is(GCJavUpdateUI::identity($root)->{channel},'experimental','marker recognized');
     is(GCJavUpdateUI::identity($root)->{current_version},'0.9.9.1-rc.1','base app version, not MSIX revision');
     write_raw($manifest,'fixture');
-    is(GCJavUpdateUI::identity($root)->{channel},'store','packaged marker wins even with experimental marker');
-    ok(!eval { GCJavUpdateUI::_start_job($root); 1 },'packaged copy cannot launch worker');
-    unlink $manifest or die $!;
+    is(GCJavUpdateUI::identity($root)->{channel},'experimental','copied manifest does not mask explicit test marker');
+    unlink $marker or die $!;
+    is(GCJavUpdateUI::identity($root)->{channel},'store','manifest without marker stays packaged');
+    ok(!eval { GCJavUpdateUI::_start_job($root); 1 },'unmarked packaged copy cannot launch worker');
     write_raw($marker,'JavKT9');
+    is(GCJavUpdateUI::identity($root)->{channel},'store','wrong marker cannot override manifest');
+    unlink $manifest or die $!;
     is(GCJavUpdateUI::identity($root)->{channel},'unknown','unrecognized identity refused');
     ok(!eval { GCJavUpdateUI::_start_job($root); 1 },'unknown copy cannot launch worker');
     write_raw($marker,"JavKT9-Experimental1000\r\n");
+
+    my $installed=File::Spec->catdir($root,'WindowsApps','fixture');
+    make_path($installed);
+    write_raw(File::Spec->catfile($installed,'JavKT9-TestProfile.txt'),"JavKT9-Experimental1000\n");
+    write_raw(File::Spec->catfile($installed,'AppxManifest.xml'),'fixture');
+    is(GCJavUpdateUI::identity($installed)->{channel},'store','WindowsApps wins even with correct marker');
+    ok(!eval { GCJavUpdateUI::_start_job($installed); 1 },'WindowsApps cannot launch worker');
+    SKIP: {
+        skip 'symbolic link fixture unavailable on Windows',1 if $^O eq 'MSWin32';
+        my $alias=File::Spec->catdir($root,'alias');
+        skip 'symbolic link unavailable',1 unless symlink($installed,$alias);
+        is(GCJavUpdateUI::identity($alias)->{channel},'store','resolved WindowsApps cannot be hidden by alias');
+    }
 };
 subtest 'real child process is asynchronous, returns only validated fields, cleans up' => sub {
+    write_raw($manifest,'copied manifest');
     my $before=time();
     my $job=GCJavUpdateUI::_start_job($root);
     ok($job->{pid}>0,'worker launched');
@@ -88,6 +105,7 @@ subtest 'real child process is asynchronous, returns only validated fields, clea
     ok(!exists($result->{release_url}),'untrusted link discarded');
     ok(!-e $out,'temporary output removed after child exit');
     is_deeply(GCJavUpdateUI::_poll_job($job),$result,'completed status is stable');
+    unlink $manifest or die $!;
 };
 subtest 'cancelling a child does not return a release' => sub {
     my $job=GCJavUpdateUI::_start_job($root);
@@ -119,6 +137,7 @@ subtest 'worker data rejected when wrong channel, schema, status or version' => 
         push @created,$self;
         return $self;
     }
+    sub add_button { $_[0]->{button}=[$_[1],$_[2]] }
     sub set_title { $_[0]->{title}=$_[1] }
     sub set_modal { $_[0]->{modal}=$_[1] }
     sub set_property { $_[0]->{properties}{$_[1]}=$_[2] }
@@ -146,6 +165,7 @@ subtest 'dialog appears immediately, avoids duplicate checks, shows result' => s
     my $dialog=$Gtk3::MessageDialog::created[-1];
     ok($dialog->{shown},'shown before result');
     is($dialog->{modal},0,'nonmodal dialog');
+    is_deeply($dialog->{button},['Cerrar','close'],'Spanish close button');
     like($dialog->{properties}{'secondary-text'},qr/Consultando/,'checking text');
     GCJavUpdateUI->show($owner,1);
     is($starts,1,'repeat click does not launch another worker');
@@ -170,6 +190,7 @@ subtest 'closing and timing out do not open a replacement worker' => sub {
     my $owner={};
     GCJavUpdateUI->show($owner,0);
     my $dialog=$Gtk3::MessageDialog::created[-1];
+    is_deeply($dialog->{button},['Close','close'],'English close button');
     my $poll=$Glib::Timeout::callbacks[-1];
     $dialog->destroy;
     is($cancels,1,'closing requests cancellation');
@@ -197,6 +218,7 @@ subtest 'packaged and missing identity, worker launch errors are handled' => sub
     local $ENV{GCJAV_ROOT}=$root;
     my $owner={};
     write_raw($manifest,'fixture');
+    unlink $marker or die $!;
     GCJavUpdateUI->show($owner,0);
     my $d=$Gtk3::MessageDialog::created[-1];
     like($d->{properties}{'secondary-text'},qr/own distribution channel/,'packaged channel message');

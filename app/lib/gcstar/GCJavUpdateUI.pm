@@ -4,28 +4,37 @@ use strict;
 use warnings;
 use utf8;
 use File::Spec;
+use Cwd qw(abs_path);
 use File::Temp ();
 use JSON::PP ();
 use POSIX qw(WNOHANG);
 use Scalar::Util qw(weaken);
 
-# This UI is experimental only. A packaged or unidentified installation
-# never launches the GitHub worker. Production channels need build metadata.
+# This UI is experimental only. A copied AppxManifest.xml is not proof
+# of a registered package: our test directory was restored from MSIX files.
+# WindowsApps always wins, including paths resolved through an alias.
+# For other roots, the explicit local test marker allows reference-only
+# discovery. Without it, an MSIX manifest is treated conservatively.
 sub identity {
     my ($root) = @_;
     return {channel=>'unknown'} unless defined($root) && !ref($root)
         && File::Spec->file_name_is_absolute($root) && -d $root;
-    return {channel=>'store'} if $root =~ m{(?:^|[\\/])WindowsApps(?:[\\/]|$)}i
-        || -f File::Spec->catfile($root,'AppxManifest.xml');
-    my $marker = File::Spec->catfile($root,'JavKT9-TestProfile.txt');
-    return {channel=>'unknown'} unless -f $marker;
-    open my $fh,'<:raw',$marker or return {channel=>'unknown'};
+    return {channel=>'store'} if $root =~ m{(?:^|[\\/])WindowsApps(?:[\\/]|$)}i;
+    my $resolved = eval { abs_path($root) };
+    return {channel=>'unknown'} unless defined($resolved) && -d $resolved;
+    return {channel=>'store'} if $resolved =~ m{(?:^|[\\/])WindowsApps(?:[\\/]|$)}i;
+
+    my $fallback = {channel=>-f File::Spec->catfile($resolved,'AppxManifest.xml')
+        ? 'store' : 'unknown'};
+    my $marker = File::Spec->catfile($resolved,'JavKT9-TestProfile.txt');
+    return $fallback unless -f $marker;
+    open my $fh,'<:raw',$marker or return $fallback;
     my $name = '';
     my $n = read($fh,$name,128);
     close $fh;
-    return {channel=>'unknown'} unless defined($n) && $n < 128;
+    return $fallback unless defined($n) && $n < 128;
     $name =~ s/\s+\z//;
-    return {channel=>'unknown'} unless $name eq 'JavKT9-Experimental1000';
+    return $fallback unless $name eq 'JavKT9-Experimental1000';
     return {channel=>'experimental',current_version=>'0.9.9.1-rc.1'};
 }
 
@@ -140,7 +149,8 @@ sub show {
     my $root = $ENV{GCJAV_ROOT};
     my $id = identity($root);
     my $dialog = Gtk3::MessageDialog->new(
-        $parent,['destroy-with-parent'],'info','close','JavKT9 Update Manager');
+        $parent,['destroy-with-parent'],'info','none','JavKT9 Update Manager');
+    $dialog->add_button($es ? 'Cerrar' : 'Close','close');
     $dialog->set_title($es ? 'Buscar actualizaciones' : 'Check for updates');
     $dialog->set_modal(0);
     my $state = {dialog=>$dialog};

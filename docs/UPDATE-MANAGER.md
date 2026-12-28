@@ -52,8 +52,14 @@ actualización. No hay una opción de pre-release en esta fase.
 El menú carga `GCJavUpdateUI.pm` únicamente al activarse. Se reconoce la
 copia experimental por el marcador local `JavKT9-TestProfile.txt` con
 valor `JavKT9-Experimental1000`, usando la versión base de aplicación
-0.9.9.1-rc.1. Una ruta WindowsApps, un manifiesto de paquete o una
-identidad desconocida no ejecutan el worker.
+0.9.9.1-rc.1. Una ruta WindowsApps (incluida su ruta resuelta) siempre
+bloquea la consulta. Fuera de WindowsApps, el marcador explícito de la
+copia experimental tiene prioridad sobre un AppxManifest.xml residual
+de un respaldo: un manifiesto por sí solo no demuestra que la copia
+esté registrada como paquete. Un manifiesto sin marcador válido o una
+identidad desconocida no ejecutan el worker. Este reconocimiento
+experimental no sustituye la identificación real de paquete que deberá
+aportar el lanzador antes de distribuir un sistema de actualización.
 
 La consulta se realiza mediante un proceso Perl nativo de Windows
 (`system(1, ...)` y `waitpid(..., WNOHANG)`) y un temporizador GLib.
