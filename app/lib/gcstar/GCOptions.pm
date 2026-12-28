@@ -36,6 +36,8 @@ our $DEFAULT_IMG_DIR='./.%FILE_BASE%_pictures/';
     #my $DEFAULT_IMG_DIR=$ENV{GCS_DATA_HOME}.'/images/';
 
     use IO::File;
+    use File::Basename qw(dirname);
+    use File::Temp qw(tempfile);
     use POSIX (':errno_h');
     use GCLang;
     use GCUtils 'localName';
@@ -256,23 +258,44 @@ our $DEFAULT_IMG_DIR='./.%FILE_BASE%_pictures/';
     sub save
     {
         my $self = shift;
-        return if !$self->{file};
-        my $handle = IO::File->new($self->{file}, ">:utf8");
-        if (defined($handle))
-        {
-            while ( my ( $key, $value ) = each( %{ $self->{options} } ) )
+        my $file = $self->{file};
+        return if !$file;
+
+        # Never truncate the live configuration. Write and close a new file
+        # in the same directory, then replace the old file in one rename.
+        my ($handle, $temporary);
+        my $ok = eval {
+            die 'Configuration destination is a symbolic link'
+                if -l $file;
+            die 'Configuration destination is not a writable regular file'
+                if -e $file && (!-f $file || !-w $file);
+            ($handle, $temporary) = tempfile(
+                'gcstar-options-XXXXXX',
+                DIR => dirname($file), SUFFIX => '.tmp', UNLINK => 0);
+            binmode($handle, ':utf8') or die "Cannot encode preferences: $!";
+            foreach my $key (sort keys %{$self->{options}})
             {
-                if ($key)
-                {
-                    $handle->print( "$key=$value\n" );
-                } # if
-            } # while
-            $handle->close() or $self->error('save', $!); 
-        }
-        else
+                next unless $key;
+                my $value = $self->{options}->{$key};
+                $value = '' unless defined $value;
+                print {$handle} "$key=$value\n" or die "Cannot write preferences: $!";
+            }
+            close($handle) or die "Cannot close preferences: $!";
+            rename($temporary, $file) or die "Cannot replace preferences: $!";
+            1;
+        };
+        if (!$ok)
         {
-            $self->error( 'save', $! );
-        }; # if    
+            my $error = $@ || 'Cannot save preferences';
+            close($handle) if defined($handle) && defined(fileno($handle));
+            if (defined($temporary) && -e $temporary)
+            {
+                unlink($temporary) or warn "Cannot remove temporary preferences: $!";
+            }
+            $self->error('save', $error);
+            return 0;
+        }
+        return 1;
     }
 
     sub exists
