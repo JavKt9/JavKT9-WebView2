@@ -76,6 +76,7 @@ use Gtk3;
     use GCItemsLists::GCImageLists;
     use GCItemsLists::GCLibraryList;
     use GCJavTitleCleanup qw(clean_alternative_title);
+    use GCJavExternalOpen ();
 
     # Pragmas
     use filetest 'access';
@@ -3958,6 +3959,38 @@ $@");
         my ($self, $file, $format, $withParams, $windowParent) = @_;
 
         $format ||= 'program';
+        # Web links use a separate Windows opener. Collection/plugin text
+        # must never enter the legacy shell command below.
+        if ($^O eq 'MSWin32' && $format eq 'url')
+        {
+            my $browser = $self->{options}->programs eq 'user'
+                ? $self->{options}->browser : undef;
+            my $result = GCJavExternalOpen::open_web($file,$browser);
+            if ($result ne 'opened')
+            {
+                my $lang = $self->{options}->lang || '';
+                my $es = $lang =~ /^(?:es(?:[_-]|$)|spanish)/i;
+                my %messages = (
+                    invalid_url => $es
+                        ? 'Enlace no válido. Solo se permiten direcciones web HTTP y HTTPS.'
+                        : 'Invalid link. Only HTTP and HTTPS web addresses are allowed.',
+                    invalid_browser => $es
+                        ? 'Navegador no válido. Seleccione un archivo .exe local en las preferencias.'
+                        : 'Invalid browser. Select a local .exe file in preferences.',
+                    open_failed => $es
+                        ? 'No se pudo abrir el enlace en el navegador.'
+                        : 'Could not open the link in the browser.',
+                );
+                my $dialog = Gtk3::MessageDialog->new(
+                    $windowParent || $self, [qw/modal destroy-with-parent/],
+                    'warning', 'ok', $messages{$result} || $messages{open_failed});
+                $dialog->run;
+                $dialog->destroy;
+                return;
+            }
+            $self->_afterExternalLaunch;
+            return 1;
+        }
         my $command;
         # For image, we have an internal viewer
         if ($format eq 'image')
@@ -4075,6 +4108,12 @@ $@");
         {
             system "$command &";
         }
+        $self->_afterExternalLaunch;
+    }
+
+    sub _afterExternalLaunch
+    {
+        my ($self) = @_;
         if ($ENV{GCS_SET_FAVOURITE_AFTER_PLAY})
         {
             my $current = $self->{panel}->favourite;
