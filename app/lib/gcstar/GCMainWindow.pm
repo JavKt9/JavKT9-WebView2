@@ -3991,6 +3991,65 @@ $@");
             $self->_afterExternalLaunch;
             return 1;
         }
+        # Media and other external targets never enter the old shell path
+        # on Windows. Images retain the internal viewer below.
+        if ($^O eq 'MSWin32' && $format ne 'image')
+        {
+            my $player;
+            if ($self->{options}->programs eq 'user')
+            {
+                $player = $self->{options}->player if $format eq 'video';
+                $player = $self->{options}->audio if $format eq 'audio';
+            }
+            my $lang = $self->{options}->lang || '';
+            my $es = $lang =~ /^(?:es(?:[_-]|$)|spanish)/i;
+            my %messages = (
+                invalid_file => $es
+                    ? 'Archivo no autorizado. Seleccione un archivo multimedia compatible con una ruta completa de unidad.'
+                    : 'File not allowed. Select a supported media file with a full drive path.',
+                invalid_url => $es
+                    ? 'Enlace no válido. Solo se permiten direcciones web HTTP y HTTPS.'
+                    : 'Invalid link. Only HTTP and HTTPS web addresses are allowed.',
+                invalid_player => $es
+                    ? 'Reproductor no válido. Seleccione un archivo .exe local en las preferencias.'
+                    : 'Invalid player. Select a local .exe file in preferences.',
+                unsupported_format => $es
+                    ? 'Por seguridad, JavKT9 no ejecuta programas ni archivos de comandos desde una colección.'
+                    : 'For safety, JavKT9 does not execute programs or command files from a collection.',
+                missing_file => $es
+                    ? 'No se encontró el archivo multimedia o no se pudo acceder a él.'
+                    : 'The media file was not found or could not be accessed.',
+                open_failed => $es
+                    ? 'No se pudo abrir el archivo multimedia.'
+                    : 'Could not open the media file.',
+            );
+            my $result;
+            while (1)
+            {
+                $result = GCJavExternalOpen::open_media($file,$format,$player);
+                last if $result ne 'missing_file';
+                my $retry = Gtk3::MessageDialog->new(
+                    $windowParent || $self, [qw/modal destroy-with-parent/],
+                    'warning', 'none', $messages{missing_file});
+                $retry->add_button($es ? 'Cancelar' : 'Cancel','cancel');
+                $retry->add_button($es ? 'Reintentar' : 'Retry','yes');
+                $retry->set_default_response('yes');
+                my $response = $retry->run;
+                $retry->destroy;
+                return if $response ne 'yes';
+            }
+            if ($result ne 'opened')
+            {
+                my $dialog = Gtk3::MessageDialog->new(
+                    $windowParent || $self, [qw/modal destroy-with-parent/],
+                    'warning', 'ok', $messages{$result} || $messages{open_failed});
+                $dialog->run;
+                $dialog->destroy;
+                return;
+            }
+            $self->_afterExternalLaunch;
+            return 1;
+        }
         my $command;
         # For image, we have an internal viewer
         if ($format eq 'image')
@@ -4008,25 +4067,7 @@ $@");
         }
         elsif ($format eq 'program')
         {
-           if ($^O =~ /win32/i)
-            {
-                # Encode filename to work with foreign characters
-                $file = Encode::encode("iso-8859-1", $file);
-
-                if ($withParams)
-                {
-                    $command = $file;
-                }
-                else
-                {
-                    $file =~ s/([^\\])"/$1\\"/g;
-                    $command = '"'.$file.'"';
-                }
-            }
-            else
-            {
-                $command = $file;
-            }
+            $command = $file;
         }
         else
         {
@@ -4042,8 +4083,7 @@ $@");
             # If using system default programs, or user has not overriden system default
             if (( $self->{options}->programs eq 'system' ) || ( !$command ))
             {
-                $command = ($^O =~ /win32/i) ? ''
-                         : ($^O =~ /macos/i) ? '/usr/bin/open'
+                $command = ($^O =~ /macos/i) ? '/usr/bin/open'
                          :                     'xdg-open';
             }
 
@@ -4052,9 +4092,6 @@ $@");
                 if ($file !~ /^(http|ftp)/)
                 {
                     my $dialog;
-
-                    # Encode filename to work with foreign characters under Win32
-                    $file = Encode::encode("iso-8859-1", $file) if ($^O =~ /win32/i);
 
                     while (! -e localName($file))
                     {
@@ -4083,31 +4120,14 @@ $@");
                 }
             }
 
-            if ($^O =~ /win32/i)
-            {
-                $command = '"'.$command.'"' if $command;
-                $file =~ s/([^\\])"/$1\\"/g;
-                $command .= ' "'.$file.'"';
-            }
-            else
-            {
-                $file =~ s/([^\\])"/$1\\"/g;
-                #"
-                $command .= ' "'.$file.'"';
-            }
+            $file =~ s/([^\\])"/$1\\"/g;
+            $command .= ' "'.$file.'"';
 
         }
 
         return if !$command;
-        # Finalize the command line
-        if ($^O =~ /win32/i)
-        {
-            system("start \"\" $command");
-        }
-        else
-        {
-            system "$command &";
-        }
+        # The legacy non-Windows behavior remains unchanged.
+        system "$command &";
         $self->_afterExternalLaunch;
     }
 
