@@ -521,6 +521,7 @@ our @idle;
     sub set_minimum_key_length { $_[0]->{minimum}=$_[1] }
     sub set_inline_completion { $_[0]->{inline_completion}=$_[1] }
     sub set_inline_selection { $_[0]->{inline_selection}=$_[1] }
+    sub set_popup_set_width { $_[0]->{wide}=$_[1] }
     sub set_popup_single_match { $_[0]->{single}=$_[1] }
     sub set_popup_completion { $_[0]->{popup}=$_[1] }
     sub signal_connect { $_[0]->{signals}->{$_[1]}=$_[2] }
@@ -577,7 +578,8 @@ subtest 'typing populates only the local completion model and marks an exact dup
     like($completion->{model}->{rows}->[0]->[0],qr/Ver existente/,'partial row offers viewing');
     $entry->type('test 001');
     is(scalar @{$hints->{matches}},1,'exact match displayed without search');
-    is($entry->{icon},'dialog-warning','exact warning icon');
+    ok(!$entry->{icon},'no redundant entry icon');
+    is($completion->{wide},0,'compact popup');
     like($completion->{model}->{rows}->[0]->[0],qr/Ya existe/,'exact warning in list too');
     is(count_rows($f),3,'typing never deletes or adds a row');
     is($f->{providerRequests}||0,0,'no network lookup triggered');
@@ -720,6 +722,20 @@ our @pasteTimers;
     sub new { bless {},shift }
     sub set_fixed_size {}
 }
+{
+    package Gtk3;
+    our $grab;
+    sub grab_get_current { $grab }
+    package Gtk3::TreeView;
+    sub get_model { $_[0]->{model} }
+    sub get_mapped { 1 }
+    package Gtk3::TreeModelFilter;
+    sub get_model { $_[0]->{model} }
+}
+sub fallback_tick {
+    my ($tick)=grep {$_->[0]==320} @pasteTimers;
+    $tick->[1]->();
+}
 sub paste_fixture {
     my ($f,$text,$focus)=@_;
     my ($e,$h)=attach_hints($f);
@@ -734,8 +750,10 @@ sub paste_fixture {
 subtest 'paste a complete code without Enter, then open using the independent action' => sub {
     my $f=saved_frame();
     my ($e,$h,$retry)=paste_fixture($f,' test-001 ',1);
-    ok($h->{exactAction}->{visible},'warning visible immediately without popup');
+    ok(!$h->{exactAction}->{visible},'wait for native popup');
     is($retry->(),0,'single check after paste');
+    fallback_tick();
+    ok($h->{exactAction}->{visible},'action available without popup');
     is($e->{completion}->{completed},1,'explicit completion requested');
     is($f->{providerRequests}||0,0,'no remote request');
     is($dialogs,0,'no modal dialog');
@@ -751,16 +769,31 @@ subtest 'context menu paste recovers when focus returns' => sub {
     ok($retry->(),'waits briefly for focus');
     $e->{focus}=1;
     is($retry->(),0,'finishes on focus return');
+    fallback_tick();
     ok($h->{exactAction}->{visible},'duplicate visible');
     $e->type('TES');
     ok(!$h->{exactAction}->{visible},'partial code hides action');
     $h->choose_exact;
     is(scalar @idle,0,'partial text cannot open an exact hit');
 };
+subtest 'show only one exact warning' => sub {
+    my $f=frame();
+    my ($e,$h,$retry)=paste_fixture($f,'TEST-001',1);
+    $retry->();
+    my $filter=bless {model=>$h->{model}},'Gtk3::TreeModelFilter';
+    local $Gtk3::grab=bless {model=>$filter},'Gtk3::TreeView';
+    fallback_tick();
+    ok(!$h->{exactAction}->{visible},'native popup suppresses button');
+    ($e,$h,$retry)=paste_fixture($f,'TEST-001',1);
+    $retry->();
+    fallback_tick();
+    ok($h->{exactAction}->{visible},'unrelated popup does not suppress action');
+};
 subtest 'stale paste cannot reopen suggestions after editing or closing' => sub {
     my $f=frame();
     my ($e,$h,$retry)=paste_fixture($f,'TEST-001',1);
     $e->type('OTHER');
+    fallback_tick();
     is($retry->(),0,'stale event cancelled');
     ok(!$h->{exactAction}->{visible},'old warning gone');
     ok(!$e->{completion}->{completed},'no stale popup');

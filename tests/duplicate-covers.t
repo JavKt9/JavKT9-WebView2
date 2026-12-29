@@ -31,6 +31,7 @@ if (@ARGV && $ARGV[0] eq '--gtk') {
     my ($store,$completion)=GCJavDuplicateHints::_rich_layout();
     my $entry=Gtk3::Entry->new;
     $entry->set_completion($completion);
+    ok(!$completion->get_popup_set_width,'popup uses content width');
     my $iter=$store->append;
     my $pix=$ctl->_thumbnail($cover);
     ok($pix,'GTK decodes an extensionless local PNG');
@@ -39,7 +40,7 @@ if (@ARGV && $ARGV[0] eq '--gtk') {
     my ($text)=$store->get($iter,3);
     is($text,'CODE-123','native GTK completion accepts rich row');
     my ($image)=$store->get($iter,2);
-    ok($image && $image->get_height <= 52 && $image->get_width <= 46,'thumbnail fits row');
+    ok($image && $image->get_height <= 58 && $image->get_width <= 64,'thumbnail fits row');
     $entry->destroy;
     done_testing;
     exit;
@@ -94,7 +95,7 @@ subtest 'local paths and catalog-relative filenames' => sub {
 };
 subtest 'extensionless images, limited cache and missing files' => sub {
     my $pix=$ctl->_thumbnail($cover);
-    is_deeply([@{$pix}{qw(w h aspect)}],[46,52,1],'preserve aspect ratio');
+    is_deeply([@{$pix}{qw(w h aspect)}],[64,58,1],'preserve aspect ratio');
     is($ctl->_thumbnail($cover),$pix,'cache hit');
     is($loads,1,'single decode');
     ok(!$ctl->_thumbnail("$dir/missing"),'missing image skipped');

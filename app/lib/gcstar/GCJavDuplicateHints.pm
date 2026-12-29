@@ -59,12 +59,13 @@ sub _rich_layout
     my $model = Gtk3::ListStore->new('Glib::String', 'Glib::Int',
         'Gtk3::Gdk::Pixbuf', 'Glib::String', 'Glib::String', 'Glib::String');
     my $completion = Gtk3::EntryCompletion->new;
+    $completion->set_popup_set_width(0);
     $completion->set_model($model);
     $completion->set_text_column(0);
     $completion->clear;
 
     my $cover = Gtk3::CellRendererPixbuf->new;
-    $cover->set_fixed_size(52, 58);
+    $cover->set_fixed_size(72, 66);
     $completion->pack_start($cover, 0);
     $completion->add_attribute($cover, pixbuf => 2);
 
@@ -83,6 +84,7 @@ sub _rich_layout
     $completion->add_attribute($icon, 'icon-name' => 4);
 
     my $detail = Gtk3::CellRendererText->new;
+    $detail->set_property('max-width-chars', 28);
     $detail->set_property('scale', 0.90);
     $detail->set_property('xpad', 4);
     $detail->set_property('ypad', 6);
@@ -126,7 +128,7 @@ sub _thumbnail
     read($fh, $head, 12);
     close $fh;
     return unless $head =~ /\A(?:\xff\xd8\xff|\x89PNG\r\n\x1a\n|GIF8[79]a|RIFF....WEBP)/s;
-    my $pix = eval { Gtk3::Gdk::Pixbuf->new_from_file_at_scale($path, 46, 52, 1) };
+    my $pix = eval { Gtk3::Gdk::Pixbuf->new_from_file_at_scale($path, 64, 58, 1) };
     return unless $pix;
     $self->{cache}{$key} = $pix;
     push @{$self->{cacheKeys}}, $key;
@@ -185,6 +187,7 @@ sub attach
         warn "JavKT9: using plain duplicate hints: $@" if $@ && $entry->can('get_completion');
         $model = Gtk3::ListStore->new('Glib::String', 'Glib::Int');
         $completion = Gtk3::EntryCompletion->new;
+        $completion->set_popup_set_width(0);
         $completion->set_model($model);
         $completion->set_text_column(0);
     }
@@ -260,15 +263,56 @@ sub clear
     delete @{$self}{qw(source query pendingPaste)};
     $self->{exactAction}->hide if $self->{exactAction};
     $self->{model}->clear if $self->{model};
-    if (my $entry = $self->{entry})
-    {
-        # A theme or old GTK binding without the optional icon must not
-        # interfere with the completion list or with normal form editing.
-        eval {
-            $entry->set_icon_from_icon_name('secondary', undef);
-            $entry->set_icon_tooltip_text('secondary', undef);
-        };
+}
+
+# The GTK completion owns a filtered view of this specific list store.
+# Ignore grabs from context menus and other entries.
+sub _owns_view
+{
+    my ($widget, $store) = @_;
+    if ($widget->isa('Gtk3::TreeView')) {
+        my $model = $widget->get_model or return 0;
+        $model = $model->get_model if $model->isa('Gtk3::TreeModelFilter');
+        return $model && refaddr($model) == refaddr($store);
     }
+    return 0 unless $widget->isa('Gtk3::Container');
+    my @children = $widget->get_children;
+    @children = @{$children[0]} if @children == 1 && ref($children[0]) eq 'ARRAY';
+    for my $child (@children) {
+        return 1 if _owns_view($child, $store);
+    }
+    return 0;
+}
+
+sub _popup_visible
+{
+    my ($self) = @_;
+    my $grab = eval { Gtk3::grab_get_current() };
+    return 1 if $grab && eval { $grab->get_mapped && _owns_view($grab, $self->{model}) };
+    my @tops = eval { Gtk3::Window::list_toplevels() };
+    @tops = @{$tops[0]} if @tops == 1 && ref($tops[0]) eq 'ARRAY';
+    for my $top (@tops) {
+        return 1 if eval { $top->get_mapped && $top->get_window_type eq 'popup'
+                           && _owns_view($top, $self->{model}) };
+    }
+    return 0;
+}
+
+sub _schedule_fallback
+{
+    my ($self) = @_;
+    return unless $self->{exactAction};
+    my $gen = $self->{generation};
+    my $weak = $self;
+    weaken($weak);
+    Glib::Timeout->add(320, sub {
+        my $s = $weak or return 0;
+        my $entry = $s->{entry} or return 0;
+        return 0 unless $s->{generation} == $gen && !$s->{opening}
+            && $s->{exactAction} && $entry->has_focus && $entry->get_text eq $s->{query};
+        $s->{exactAction}->show unless $s->_popup_visible;
+        return 0;
+    });
 }
 
 sub refresh
@@ -306,14 +350,7 @@ sub refresh
             $self->{model}->set($iter, 0, $label, 1, $i);
         }
     }
-    if ($matches->[0]->{exact})
-    {
-        $self->{exactAction}->show if $self->{exactAction};
-        eval {
-            $entry->set_icon_from_icon_name('secondary', 'dialog-warning');
-            $entry->set_icon_tooltip_text('secondary', "Esta pel\x{ed}cula ya existe en tu colecci\x{f3}n.");
-        };
-    }
+    $self->_schedule_fallback if $matches->[0]->{exact};
     $self->_schedule_covers($fields->{cover});
 }
 
