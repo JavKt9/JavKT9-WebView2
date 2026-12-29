@@ -9,10 +9,7 @@ use GCJavExternalOpen;
 # No real browser, network access, command interpreter or external process
 # is used by the automated suite.
 my @calls;
-{
-    package Glib::IO::AppInfo;
-    sub launch_default_for_uri { push @calls, ['gio',@_]; return 1 }
-}
+my $ps_exe='C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 my $url = 'https://example.com/path?q=one%20two&n=2#fragment';
 
 subtest 'ordinary web URLs preserve the complete query and fragment' => sub {
@@ -33,6 +30,8 @@ subtest 'non-web, malformed and ambiguous targets never launch' => sub {
     @calls=();
     no warnings 'redefine';
     local *GCJavExternalOpen::_spawn_browser = sub { push @calls,['spawn',@_]; 1 };
+    local *GCJavExternalOpen::_powershell_path = sub { $ps_exe };
+    local *GCJavExternalOpen::_run_powershell = sub { push @calls,['ps',@_]; 0 };
     for my $bad (
         undef,'',[], 'example.com', '//example.com', 'ftp://example.com/',
         'file:///C:/test.exe', 'javascript:void(0)', 'data:text/plain,hello',
@@ -53,31 +52,75 @@ subtest 'non-web, malformed and ambiguous targets never launch' => sub {
     is_deeply(\@calls,[],'no launch for any rejected URL');
 };
 
-subtest 'default browser receives one validated URI through GIO' => sub {
-    @calls=();
-    is(GCJavExternalOpen::open_web($url,undef),'opened','default launch accepted');
-    is_deeply(\@calls,[['gio',$url,undef]],'exact URI, no command string');
-    @calls=();
-    is(GCJavExternalOpen::open_web($url,''),'opened','empty preference uses default');
-    is_deeply(\@calls,[['gio',$url,undef]],'one native call');
-};
-
-subtest 'default handler errors never retry or fall back to a shell' => sub {
+subtest 'adapter path is derived from the Windows system directory' => sub {
     @calls=();
     no warnings 'redefine';
-    local *Glib::IO::AppInfo::launch_default_for_uri = sub {
-        push @calls,['error',@_]; die "native handler failure";
+    no warnings 'once';
+    local $INC{'Win32.pm'}=__FILE__;
+    local *Win32::GetFolderPath=sub {
+        push @calls,[$_[0]];
+        return 'C:\Windows\System32';
     };
-    local *GCJavExternalOpen::_spawn_browser = sub { push @calls,['spawn',@_]; 1 };
+    local *GCJavExternalOpen::_native_browser_path=sub { $_[0] };
+    local *GCJavExternalOpen::_is_file=sub { $_[0] eq $ps_exe };
+    local $ENV{PATH}='D:\untrusted';
+    is(GCJavExternalOpen::_powershell_path(),$ps_exe,'fixed OS path identified');
+    is_deeply(\@calls,[[0x0025]],'only Windows system folder queried');
+    local *GCJavExternalOpen::_is_file=sub { 0 };
+    is(GCJavExternalOpen::_powershell_path(),undef,'missing OS executable not searched in PATH');
+};
+
+subtest 'default browser passes only data through a fixed Windows adapter' => sub {
+    @calls=();
+    no warnings 'redefine';
+    local *GCJavExternalOpen::_powershell_path=sub { $ps_exe };
+    local *GCJavExternalOpen::_run_powershell=sub {
+        push @calls,[$ENV{JAVKT9_OPEN_WEB_URI},@_];
+        return 0;
+    };
+    local $ENV{JAVKT9_OPEN_WEB_URI}='previous value';
+    is(GCJavExternalOpen::open_web($url,undef),'opened','default launch accepted');
+    is(scalar @calls,1,'one native call');
+    is($calls[0][0],$url,'exact URI passed as environment data');
+    is($calls[0][1],$ps_exe,'explicit OS executable');
+    is_deeply([@{$calls[0]}[2..7]],['-NoLogo','-NoProfile','-NonInteractive',
+        '-WindowStyle','Hidden','-Command'],'fixed process arguments');
+    is(scalar @{$calls[0]},9,'one script argument only');
+    my $script=$calls[0][-1];
+    like($script,qr/\$info\.FileName = \$env:JAVKT9_OPEN_WEB_URI/,'native FileName uses data');
+    like($script,qr/\$info\.UseShellExecute = \$true/,'default Windows association');
+    unlike($script,qr/\Q$url\E/,'target never interpolated into source');
+    unlike($script,qr/Invoke-Expression|Start-Process|cmd\.exe/,'no dynamic command evaluation');
+    is($ENV{JAVKT9_OPEN_WEB_URI},'previous value','environment restored');
+    my $other='https://example.com/?value=%22&other=2';
+    is(GCJavExternalOpen::open_web($other,''),'opened','empty preference uses default');
+    is($calls[1][0],$other,'second URI preserved');
+    is_deeply([@{$calls[0]}[1..$#{$calls[0]}]],[@{$calls[1]}[1..$#{$calls[1]}]],
+        'identical executable and source regardless of target');
+};
+
+subtest 'missing adapter or failed process never retries or falls back' => sub {
+    @calls=();
+    no warnings 'redefine';
+    local *GCJavExternalOpen::_powershell_path=sub { undef };
+    local *GCJavExternalOpen::_run_powershell=sub { push @calls,['ps',@_]; 0 };
+    local *GCJavExternalOpen::_spawn_browser=sub { push @calls,['spawn',@_]; 1 };
+    is(GCJavExternalOpen::open_web($url,undef),'open_failed','missing adapter refused');
+    is_deeply(\@calls,[],'no other launcher');
+    local *GCJavExternalOpen::_powershell_path=sub { $ps_exe };
+    local *GCJavExternalOpen::_run_powershell=sub { push @calls,['ps',@_]; 256 };
+    is(GCJavExternalOpen::open_web($url,undef),'open_failed','nonzero exit rejected');
+    is(scalar @calls,1,'no retry');
+    local *GCJavExternalOpen::_run_powershell=sub { die "process failure" };
     is(GCJavExternalOpen::open_web($url,undef),'open_failed','exception contained');
-    is_deeply(\@calls,[['error',$url,undef]],'no fallback');
-    local *Glib::IO::AppInfo::launch_default_for_uri = sub { 0 };
-    is(GCJavExternalOpen::open_web($url,undef),'open_failed','false result reported');
+    local *GCJavExternalOpen::_run_powershell=sub { -1 };
+    is(GCJavExternalOpen::open_web($url,undef),'open_failed','failure to spawn rejected');
 };
 
 subtest 'custom browser is a validated existing executable, not a command' => sub {
     @calls=();
     no warnings 'redefine';
+    local *GCJavExternalOpen::_default_browser = sub { push @calls,['unexpected default']; 0 };
     local *GCJavExternalOpen::_native_browser_path = sub { $_[0] };
     local *GCJavExternalOpen::_is_file = sub { 1 };
     local *GCJavExternalOpen::_spawn_browser = sub { push @calls,['spawn',@_]; 1 };
@@ -105,6 +148,7 @@ subtest 'custom browser is a validated existing executable, not a command' => su
 subtest 'custom launch failure does not fall back' => sub {
     @calls=();
     no warnings 'redefine';
+    local *GCJavExternalOpen::_default_browser = sub { push @calls,['unexpected default']; 0 };
     local *GCJavExternalOpen::_native_browser_path = sub { $_[0] };
     local *GCJavExternalOpen::_is_file = sub { 1 };
     local *GCJavExternalOpen::_spawn_browser = sub { push @calls,['spawn',@_]; 0 };

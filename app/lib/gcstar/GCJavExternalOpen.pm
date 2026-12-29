@@ -4,6 +4,7 @@ use strict;
 use warnings;
 use Encode ();
 use Socket ();
+use File::Spec::Win32 ();
 
 # The URL itself is data, never a command or a shell argument list.
 # Accept absolute HTTP(S) URLs with a conventional host and port only.
@@ -63,11 +64,36 @@ sub _native_browser_path {
 
 sub _is_file { return -f $_[0] }
 
+# GIO's Windows launcher needs missing GSpawn helpers in our runtime.
+# Use the OS-installed Windows PowerShell as a small native-launch adapter.
+# The command is constant; the validated URI is a child environment value,
+# never inserted into PowerShell source, command-line arguments or cmd.exe.
+sub _powershell_path {
+    require Win32;
+    my $system=Win32::GetFolderPath(0x0025); # CSIDL_SYSTEM
+    return undef unless defined($system) && length($system);
+    my $exe=File::Spec::Win32->catfile(
+        $system,'WindowsPowerShell','v1.0','powershell.exe');
+    return undef unless browser_path($exe);
+    $exe=_native_browser_path($exe);
+    return _is_file($exe) ? $exe : undef;
+}
+
+sub _run_powershell {
+    my ($exe,@args)=@_;
+    # Indirect-object system avoids the Windows shell fallback.
+    return system { $exe } $exe,@args;
+}
+
 sub _default_browser {
     my ($url)=@_;
-    # GIO is already initialized by GCMainWindow. Do not fall back to cmd,
-    # explorer, start or a different protocol when the native API fails.
-    return Glib::IO::AppInfo::launch_default_for_uri($url,undef);
+    my $exe=_powershell_path();
+    return 0 unless defined $exe;
+    local $ENV{JAVKT9_OPEN_WEB_URI}=$url;
+    my $script=q{$ErrorActionPreference = 'Stop'; try { $uri = [Uri]$env:JAVKT9_OPEN_WEB_URI; if (-not $uri.IsAbsoluteUri -or ($uri.Scheme -ne 'http' -and $uri.Scheme -ne 'https') -or $uri.UserInfo -or -not $uri.Host) { exit 2 }; $info = New-Object System.Diagnostics.ProcessStartInfo; $info.FileName = $env:JAVKT9_OPEN_WEB_URI; $info.Arguments = ''; $info.UseShellExecute = $true; $info.Verb = 'open'; [void][System.Diagnostics.Process]::Start($info); exit 0 } catch { exit 1 }};
+    my $rc=_run_powershell($exe,'-NoLogo','-NoProfile','-NonInteractive',
+        '-WindowStyle','Hidden','-Command',$script);
+    return defined($rc) && $rc == 0;
 }
 
 sub _spawn_browser {
