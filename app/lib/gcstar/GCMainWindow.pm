@@ -1588,6 +1588,72 @@ $@");
         $self->{items}->updateSelectedItemInfoFromPanel(1);
     }
 
+    # Explicit selection of a local completion; typing alone never calls
+    # this method. Revalidate both identities before changing the view.
+    sub _gcjavOpenDuplicateHint
+    {
+        my ($self, $panel, $source, $query, $match) = @_;
+        return 0 unless ref($panel) && ref($source) eq 'HASH'
+            && ref($match) eq 'HASH' && ref($match->{row}) eq 'HASH'
+            && defined($match->{title}) && !ref($match->{title})
+            && defined($match->{id}) && !ref($match->{id})
+            && defined($query) && !ref($query);
+        my $current = $self->_gcjavCurrentSavedSearchRow or return 0;
+        return 0 unless Scalar::Util::refaddr($panel) == Scalar::Util::refaddr($self->{panel})
+            && Scalar::Util::refaddr($source) == Scalar::Util::refaddr($current)
+            && Scalar::Util::refaddr($match->{row}) != Scalar::Util::refaddr($current);
+        my ($idField, $titleField) = @{$self->{model}->{commonFields}}{qw(id title)};
+        my $value = eval { $panel->getValue($titleField) };
+        return 0 unless defined($value) && !ref($value) && $value eq $query;
+        my $prefix = _gcjavNormalizedMovieCode($query);
+        return 0 if length($prefix) < 3;
+        my $target = $match->{row};
+        my $targetIndex = sub {
+            my $rows = $self->{items}->{itemArray} || [];
+            for my $idx (0..$#$rows)
+            {
+                my $row = $rows->[$idx];
+                next unless ref($row) eq 'HASH'
+                    && Scalar::Util::refaddr($row) == Scalar::Util::refaddr($target);
+                return undef unless defined($row->{$idField}) && defined($match->{id})
+                    && $row->{$idField} eq $match->{id} && defined($row->{$titleField})
+                    && !ref($row->{$titleField}) && $row->{$titleField} eq $match->{title}
+                    && index(_gcjavNormalizedMovieCode($row->{$titleField}), $prefix) == 0;
+                return $idx;
+            }
+            return undef;
+        };
+        return 0 unless defined($targetIndex->());
+
+        # Reuse the previous, tested protection for a blank provisional row
+        # and the saved-title recovery for a saved form. If the draft has
+        # other edits, retain it instead of silently deleting it.
+        my $pending = $self->_gcjavPendingDuplicateRow;
+        if ($pending && Scalar::Util::refaddr($pending) == Scalar::Util::refaddr($source))
+        {
+            $self->_gcjavDiscardDuplicatePlaceholder($prefix, $pending);
+        }
+        else
+        {
+            local $self->{gcjavSavedSearch} = $self->_gcjavSavedSearchContext($query);
+            if ($self->{gcjavSavedSearch})
+            {
+                return 0 unless $self->_gcjavValidSavedSearch;
+                $self->_gcjavRestoreSavedSearchCode($self->{gcjavSavedSearch});
+            }
+        }
+        # The completion searches the entire collection, even under a
+        # filter. Explicitly viewing a hidden match shows all items first.
+        if ($self->{filterSearch} && !$self->{filterSearch}->test($target))
+        {
+            $self->viewAllItems;
+        }
+        my $idx = $targetIndex->();
+        return 0 unless defined($idx);
+        $self->{items}->select($idx, 0);
+        return 1;
+    }
+
     sub _gcjavDuplicateSnapshot
     {
         my ($data, $titleField) = @_;

@@ -4,6 +4,8 @@ use Test::More;
 use FindBin;
 use Scalar::Util ();
 use Storable ();
+use lib "$FindBin::Bin/../app/lib/gcstar";
+use GCJavDuplicateHints ();
 
 # Test the actual window methods with in-memory GTK and collection fixtures.
 # No real collection, network operation or graphical dialog is used.
@@ -163,6 +165,7 @@ our ($answer,$dialogs,$during_dialog,$buttons) = (0,0,undef,undef);
     sub reloadDone {}
     sub setFile {}
     sub refreshTitle {}
+    sub viewAllItems { $_[0]->{showAll}++; $_[0]->{filterSearch}->{hidden}=0 }
 }
 sub frame {
     my ($dirty)=@_;
@@ -185,6 +188,8 @@ sub frame {
         windowTitle=>'Fixture',
         canSwitch=>1,
     },'DuplicateFixture';
+    $f->{panel}->{parent}=$f;
+    Scalar::Util::weaken($f->{panel}->{parent});
     $f->{items}->{panel}=$f->{panel};
     $f->{items}->{parent}=$f;
     Scalar::Util::weaken($f->{items}->{parent});
@@ -476,5 +481,222 @@ subtest 'successful file open captures baseline and saved searches are scoped to
     like($open||'',qr/delete \$self->\{gcjavSavedCodes\};/,'old collection baseline cleared');
     my ($search)=$source =~ /(    sub searchItemForPanel\s*\{.*?)(?=\n    sub searchItem\s*\{)/s;
     like($search||'',qr/local \$self->\{gcjavSavedSearch\}.*?_gcjavSavedSearchContext/s,'context limited to panel search');
+};
+# Minimal GTK completion fixtures. The real controller attaches signal
+# handlers, populates a local model, and queues navigation on the idle loop.
+our @idle;
+{
+    package Gtk3::Entry;
+    sub new { bless {focus=>1,text=>'',signals=>{}},shift }
+    sub signal_connect { $_[0]->{signals}->{$_[1]}=$_[2] }
+    sub set_completion { $_[0]->{completion}=$_[1] }
+    sub has_focus { $_[0]->{focus} }
+    sub get_text { $_[0]->{text} }
+    sub set_icon_from_icon_name { $_[0]->{icon}=$_[2] }
+    sub set_icon_tooltip_text { $_[0]->{tooltip}=$_[2] }
+    sub type {
+        my ($self,$text)=@_;
+        $self->{text}=$text;
+        $self->{panel}->{data}->{title}=$text;
+        $self->{signals}->{changed}->($self);
+    }
+}
+{
+    package Gtk3::ListStore;
+    sub new { bless {rows=>[]},shift }
+    sub clear { $_[0]->{rows}=[] }
+    sub append { push @{$_[0]->{rows}},[]; $#{$_[0]->{rows}} }
+    sub set {
+        my ($self,$iter,@args)=@_;
+        while (@args) { my ($col,$val)=splice(@args,0,2); $self->{rows}->[$iter]->[$col]=$val }
+    }
+    sub get { $_[0]->{rows}->[$_[1]]->[$_[2]] }
+}
+{
+    package Gtk3::EntryCompletion;
+    sub new { bless {signals=>{}},shift }
+    sub set_model { $_[0]->{model}=$_[1] }
+    sub set_text_column { $_[0]->{text_column}=$_[1] }
+    sub set_match_func { $_[0]->{match_func}=$_[1] }
+    sub set_minimum_key_length { $_[0]->{minimum}=$_[1] }
+    sub set_inline_completion { $_[0]->{inline_completion}=$_[1] }
+    sub set_inline_selection { $_[0]->{inline_selection}=$_[1] }
+    sub set_popup_single_match { $_[0]->{single}=$_[1] }
+    sub set_popup_completion { $_[0]->{popup}=$_[1] }
+    sub signal_connect { $_[0]->{signals}->{$_[1]}=$_[2] }
+    sub pick {
+        my ($self,$index)=@_;
+        return $self->{signals}->{'match-selected'}->($self,$self->{model},$index);
+    }
+}
+{
+    package Glib::Idle;
+    sub add { push @main::idle,$_[1] }
+}
+{
+    package FixtureFilter;
+    sub test { !$_[0]->{hidden} }
+}
+sub attach_hints {
+    my ($f)=@_;
+    @idle=();
+    my $entry=Gtk3::Entry->new;
+    $entry->{panel}=$f->{panel};
+    my $hints=GCJavDuplicateHints->attach($entry,$f->{panel});
+    return ($entry,$hints);
+}
+sub run_idle { $_->() for splice(@idle) }
+subtest 'normalized local suggestions exclude the current row and prioritize exact codes' => sub {
+    my $current={id=>100,title=>'ABC-123'};
+    my @rows=($current,{id=>9,title=>'abc-1234'},{id=>7,title=>'Abc-123'},
+        {id=>2,title=>'ABC1235'},{id=>4,title=>'something else'},undef,{id=>5,title=>[]});
+    my $before=Storable::dclone(\@rows);
+    my $matches=GCJavDuplicateHints::find_matches(\@rows,$current,'aBc 123','title','id');
+    is_deeply([map {$_->{id}} @$matches],[7,9,2],'exact first, then normalized prefix');
+    ok($matches->[0]->{exact},'exact match flagged');
+    ok(!$matches->[1]->{exact},'partial match not exact');
+    is_deeply(\@rows,$before,'lookup never mutates rows');
+    is_deeply(GCJavDuplicateHints::find_matches(\@rows,$current,'AB-','title','id'),[],'three normalized characters required');
+    is_deeply(GCJavDuplicateHints::find_matches(\@rows,$current,'XYZ','title','id'),[],'no false matches');
+    my @large=map {{id=>$_,title=>sprintf('ABC-%05d',$_)}} reverse 1..1000;
+    my $limited=GCJavDuplicateHints::find_matches(\@large,undef,'ABC','title','id');
+    is(scalar @$limited,8,'eight rows at most');
+    is_deeply([map {$_->{id}} @$limited],[1..8],'bounded results in stable order');
+};
+subtest 'typing populates only the local completion model and marks an exact duplicate' => sub {
+    my $f=saved_frame();
+    my ($entry,$hints)=attach_hints($f);
+    my $completion=$entry->{completion};
+    is($completion->{minimum},3,'native popup starts at three characters');
+    ok(!$completion->{inline_completion} && !$completion->{inline_selection},'no automatic title insertion');
+    ok($completion->{single},'single match still appears');
+    $entry->type('TE');
+    is(scalar @{$hints->{matches}},0,'short prefix ignored');
+    $entry->type('tes');
+    is_deeply([map {$_->{title}} @{$hints->{matches}}],['TEST-001','TEST-002'],'matching other records only');
+    like($completion->{model}->{rows}->[0]->[0],qr/Ver existente/,'partial row offers viewing');
+    $entry->type('test 001');
+    is(scalar @{$hints->{matches}},1,'exact match displayed without search');
+    is($entry->{icon},'dialog-warning','exact warning icon');
+    like($completion->{model}->{rows}->[0]->[0],qr/Ya existe/,'exact warning in list too');
+    is(count_rows($f),3,'typing never deletes or adds a row');
+    is($f->{providerRequests}||0,0,'no network lookup triggered');
+    is($dialogs,0,'no modal confirmation during typing');
+    $entry->type('New-Code');
+    is(scalar @{$hints->{matches}},0,'old suggestions removed');
+    ok(!defined($entry->{icon}),'old exact warning removed');
+};
+subtest 'programmatic title changes, unfocused entry and other panels do not suggest' => sub {
+    my $f=saved_frame();
+    my ($entry,$hints)=attach_hints($f);
+    $entry->type('TES');
+    ok(@{$hints->{matches}},'real typing offers hints');
+    {
+        local $hints->{programmatic}=1;
+        $entry->type('TEST-001');
+    }
+    is(scalar @{$hints->{matches}},0,'programmatic title update clears suggestions');
+    $entry->{focus}=0;
+    $entry->type('TES');
+    is(scalar @{$hints->{matches}},0,'unfocused update is silent');
+    $entry->{focus}=1;
+    $f->{panel}=bless({data=>{}},'FixturePanel');
+    $entry->type('TES');
+    is(scalar @{$hints->{matches}},0,'inactive panel cannot show stale suggestions');
+};
+subtest 'choosing a partial or exact saved-form hint restores the saved code and opens the existing row' => sub {
+    for my $query ('TES','TEST-001') {
+        my $f=saved_frame();
+        my ($entry,$hints)=attach_hints($f);
+        $f->{panel}->{data}->{notes}='manual edit retained';
+        $entry->type($query);
+        $f->{items}->updateSelectedItemInfoFromPanel;
+        ok($entry->{completion}->pick(0),'native default insertion suppressed');
+        ok($hints->{opening},'Enter search guarded while selection is pending');
+        ok(!defined($f->{items}->{selected}),'navigation deferred until idle');
+        run_idle();
+        is($f->{items}->{selected},0,'existing row selected');
+        is(last_row($f)->{title},'TEST-003','saved code restored');
+        is(last_row($f)->{notes},'manual edit retained','other information retained');
+        is(count_rows($f),3,'saved row not deleted');
+        is($f->{providerRequests}||0,0,'opening suggestion is local');
+        ok(!$hints->{opening},'normal Enter behavior restored');
+    }
+};
+subtest 'choosing a hint discards only an untouched provisional row' => sub {
+    my $f=frame();
+    my ($entry,$hints)=attach_hints($f);
+    $entry->type('TES');
+    $f->{items}->updateSelectedItemInfoFromPanel;
+    $entry->{completion}->pick(0);
+    run_idle();
+    is(count_rows($f),2,'only the blank provisional row discarded');
+    is($f->{items}->{selected},0,'existing row selected');
+    is($f->{items}->{itemArray}->[0]->{notes},'keep original','original retained');
+    $f=frame();
+    ($entry,$hints)=attach_hints($f);
+    $entry->type('TES');
+    $f->{panel}->{data}->{notes}='draft notes';
+    $f->{items}->updateSelectedItemInfoFromPanel;
+    $entry->{completion}->pick(0);
+    run_idle();
+    is(count_rows($f),3,'edited unsaved draft retained');
+    is(last_row($f)->{notes},'draft notes','draft data intact');
+    is($f->{items}->{selected},0,'view action still works');
+};
+subtest 'stale suggestion or changed source never opens or removes a different row' => sub {
+    my $f=frame();
+    my ($entry,$hints)=attach_hints($f);
+    $entry->type('TES');
+    $entry->{completion}->pick(0);
+    $entry->type('NEW');
+    run_idle();
+    ok(!defined($f->{items}->{selected}),'editing before idle cancels old selection');
+    is(count_rows($f),3,'no row removed');
+    $f=frame();
+    ($entry,$hints)=attach_hints($f);
+    $entry->type('TES');
+    $entry->{completion}->pick(0);
+    $f->{items}->{itemArray}->[0]=Storable::dclone($f->{items}->{itemArray}->[0]);
+    run_idle();
+    ok(!defined($f->{items}->{selected}),'target with reused ID not opened');
+    is(count_rows($f),3,'provisional row not removed for stale target');
+    $f=frame();
+    ($entry,$hints)=attach_hints($f);
+    $entry->type('TES');
+    $entry->{completion}->pick(0);
+    $f->newItem(undef,1);
+    run_idle();
+    is(count_rows($f),4,'new current row retained');
+    ok(!defined($f->{items}->{selected}),'stale source not opened');
+    $f=frame();
+    ($entry,$hints)=attach_hints($f);
+    $entry->type('TES');
+    $entry->{completion}->pick(0);
+    $entry->{signals}->{destroy}->($entry);
+    run_idle();
+    is(count_rows($f),3,'destroyed entry cancels navigation');
+};
+subtest 'a filtered match can be viewed explicitly and all prior duplicate protection remains active' => sub {
+    my $f=saved_frame();
+    $f->{filterSearch}=bless({hidden=>1},'FixtureFilter');
+    my ($entry,$hints)=attach_hints($f);
+    $entry->type('TES');
+    $entry->{completion}->pick(0);
+    run_idle();
+    is($f->{showAll},1,'filter cleared only for explicit hidden match');
+    is($f->{items}->{selected},0,'hidden existing row selected');
+    is($dialogs,0,'no duplicate dialog for viewing a suggestion');
+};
+subtest 'actual form wiring and existing normalization remain compatible' => sub {
+    open my $panelFile,'<:raw',"$FindBin::Bin/../app/lib/gcstar/GCPanel.pm" or die $!;
+    my $panelSource=do { local $/; <$panelFile> };
+    close $panelFile;
+    like($panelSource,qr/GCJavDuplicateHints->attach\(\$widget, \$self\)/,'real editable title attaches hints');
+    like($panelSource,qr/local \$hints->\{programmatic\} = 1;.*?->setValue\(\$value\)/s,'programmatic form changes suppressed');
+    like($panelSource,qr/return if \$entry->\{gcjavDuplicateHints\}.*?\{opening\}/,'Enter does not also launch search on selection');
+    for my $code ('test 001','TEST-001','aBc_123') {
+        is(GCJavDuplicateHints::normalize_code($code),DuplicateFixture::_gcjavNormalizedMovieCode($code),'same normalization');
+    }
 };
 done_testing;

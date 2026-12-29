@@ -1390,6 +1390,11 @@ use Scalar::Util ();
     {
         my ($self, $pluginType) = @_;
 
+        my $titleField = $self->{model}->{commonFields}->{title};
+        my $hints = $titleField && $self->{$titleField}
+            ? $self->{$titleField}->{gcjavDuplicateHints} : undef;
+        return if $hints && $hints->{opening};
+
         if ($pluginType eq 'refresh')
         {
             $self->{parent}->refreshItemForPanel($self, $self->{$self->{model}->{commonFields}->{url}}->getValue);
@@ -1581,7 +1586,10 @@ use Scalar::Util ();
                 });
             }
             $widget->signal_connect('activate', sub {
-                # Enter debe usar el mismo proveedor que Descargar y Update.
+                my ($entry) = @_;
+                # Enter selects a highlighted local suggestion without
+                # triggering a second, online metadata search.
+                return if $entry->{gcjavDuplicateHints} && $entry->{gcjavDuplicateHints}->{opening};
                 $self->searchItem('gcjav');
             }) if $self->{model}->isSearchField($info->{value});
         }
@@ -1917,6 +1925,19 @@ use Scalar::Util ();
         $widget->set_tooltip_text($self->{model}->getDisplayedText($info->{tip}))
             if $info->{tip};
         $widget->activateStateTracking;
+        if ($info->{value} eq ($self->{model}->{commonFields}->{title} || '')
+            && $widget->isa('Gtk3::Entry')
+            && $self->{parent}->{panel}
+            && Scalar::Util::refaddr($self) == Scalar::Util::refaddr($self->{parent}->{panel}))
+        {
+            # Failure to construct the optional hint popup must not prevent
+            # editing or the existing duplicate detector from working.
+            eval {
+                require GCJavDuplicateHints;
+                $widget->{gcjavDuplicateHints} = GCJavDuplicateHints->attach($widget, $self);
+                1;
+            } or warn "JavKT9 duplicate hints unavailable: $@";
+        }
         return $widget;
     }
 
@@ -1965,7 +1986,17 @@ use Scalar::Util ();
                 }
                 else
                 {
-                    $result = $self->{$name}->setValue($value);
+                    my $hints = $name eq $titleField ? $self->{$name}->{gcjavDuplicateHints} : undef;
+                    if ($hints)
+                    {
+                        local $hints->{programmatic} = 1;
+                        eval { $hints->clear };
+                        $result = $self->{$name}->setValue($value);
+                    }
+                    else
+                    {
+                        $result = $self->{$name}->setValue($value);
+                    }
                     # Si title llega despues de original, actualizar su vista.
                     if ($name eq $titleField && $self->{javkt9AltRawSet}
                         && !$self->{javkt9AltEdited} && $self->{original})
