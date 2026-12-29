@@ -82,7 +82,8 @@ sub _rich_layout
     $completion->add_attribute($code, text => 3);
 
     my $icon = Gtk3::CellRendererPixbuf->new;
-    $icon->set_fixed_size(26, 24);
+    $icon->set_property('stock-size', 5); # GTK_ICON_SIZE_DND (32px)
+    $icon->set_fixed_size(40, 40);
     $completion->pack_start($icon, 0);
     $completion->add_attribute($icon, 'icon-name' => 4);
 

@@ -720,7 +720,8 @@ our @pasteTimers;
     sub set_property { $_[0]->{$_[1]}=$_[2] }
     package Gtk3::CellRendererPixbuf;
     sub new { bless {},shift }
-    sub set_fixed_size {}
+    sub set_property { $_[0]->{$_[1]}=$_[2] }
+    sub set_fixed_size { $_[0]->{size}=[$_[1],$_[2]] }
 }
 {
     package Gtk3;
@@ -743,6 +744,13 @@ subtest 'compact completion reserves space for both labels' => sub {
     cmp_ok($detail->{'width-chars'},'>=',25,'room for duplicate notice');
     ok(!$detail->{ellipsize},'never shorten the action text');
     ok(!$completion->{wide},'independent of full field width');
+};
+subtest 'larger suggestion icons leave the cover unchanged' => sub {
+    my ($store,$completion)=GCJavDuplicateHints::_rich_layout();
+    my ($cover,$icon)=@{$completion->{cells}}[0,2];
+    is($icon->{'stock-size'},5,'request 32px GTK icons for both states');
+    is_deeply($icon->{size},[40,40],'room for icon and padding');
+    is_deeply($cover->{size},[72,66],'same thumbnail cell');
 };
 sub paste_fixture {
     my ($f,$text,$focus)=@_;
