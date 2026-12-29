@@ -45,7 +45,7 @@ our ($answer,$dialogs,$during_dialog,$buttons) = (0,0,undef,undef);
     package Gtk3::Dialog;
     sub new { $main::dialogs++; $main::buttons=[@_[4..$#_]]; bless {},shift }
     sub get_content_area { $_[0] }
-    sub pack_start {}
+    sub pack_start { push @{$_[0]->{cells}}, $_[1] }
     sub set_default_response {}
     sub show_all {}
     sub set_titlebar {}
@@ -713,11 +713,11 @@ our @pasteTimers;
     package Gtk3::EntryCompletion;
     sub complete { $_[0]->{completed}++ }
     sub clear {}
-    sub pack_start {}
+    sub pack_start { push @{$_[0]->{cells}}, $_[1] }
     sub add_attribute {}
     package Gtk3::CellRendererText;
     sub new { bless {},shift }
-    sub set_property {}
+    sub set_property { $_[0]->{$_[1]}=$_[2] }
     package Gtk3::CellRendererPixbuf;
     sub new { bless {},shift }
     sub set_fixed_size {}
@@ -736,6 +736,14 @@ sub fallback_tick {
     my ($tick)=grep {$_->[0]==320} @pasteTimers;
     $tick->[1]->();
 }
+subtest 'compact completion reserves space for both labels' => sub {
+    my ($store,$completion)=GCJavDuplicateHints::_rich_layout();
+    my ($code,$detail)=@{$completion->{cells}}[1,3];
+    cmp_ok($code->{'width-chars'},'>=',14,'room for bold code');
+    cmp_ok($detail->{'width-chars'},'>=',25,'room for duplicate notice');
+    ok(!$detail->{ellipsize},'never shorten the action text');
+    ok(!$completion->{wide},'independent of full field width');
+};
 sub paste_fixture {
     my ($f,$text,$focus)=@_;
     my ($e,$h)=attach_hints($f);

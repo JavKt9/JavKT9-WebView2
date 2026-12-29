@@ -73,6 +73,9 @@ sub _rich_layout
     $code->set_property('weight', 700);
     $code->set_property('xpad', 6);
     $code->set_property('ypad', 6);
+    # GTK uses the minimum width for a content-sized popup. Reserve enough
+    # for a standard code in bold, and let the fixed label size itself.
+    $code->set_property('width-chars', 14);
     $code->set_property('max-width-chars', 22);
     $code->set_property('ellipsize', 'end');
     $completion->pack_start($code, 0);
@@ -84,11 +87,9 @@ sub _rich_layout
     $completion->add_attribute($icon, 'icon-name' => 4);
 
     my $detail = Gtk3::CellRendererText->new;
-    $detail->set_property('max-width-chars', 28);
-    $detail->set_property('scale', 0.90);
+    $detail->set_property('width-chars', 25);
     $detail->set_property('xpad', 4);
     $detail->set_property('ypad', 6);
-    $detail->set_property('ellipsize', 'end');
     $completion->pack_start($detail, 1);
     $completion->add_attribute($detail, text => 5);
     return ($model, $completion);
