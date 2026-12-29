@@ -91,6 +91,7 @@ use Gtk3;
     use File::Find ();
     use IO::Handle;
     use Storable qw(store_fd fd_retrieve);
+    use Scalar::Util ();
     use File::Temp qw(tempdir);
     use Encode;
     use Archive::Zip qw(:ERROR_CODES :CONSTANTS);
@@ -338,17 +339,36 @@ use Gtk3;
 
         $self->{menubar}->setCollectionLock(0);
 
-        # RC3 DUPLICADOS PRECHECK V1: remember an uncommitted Add Movie placeholder.
+        # Only this newly created, unsaved row is eligible for automatic
+        # placeholder cleanup. Never inherit a previous pending identity.
+        $self->_gcjavClearPendingDuplicate;
         my $wasDirty = $self->{saveIsNeeded} ? 1 : 0;
+        my $beforeCount = scalar @{$self->{items}->{itemArray} || []};
         my $info = $self->{model}->getDefaultValues;
         $self->addItem($info, 1, undef, 1);
         my $idField = $self->{model}->{commonFields}->{id};
         my $newIdx = $self->{items}->{currentItem};
-        my $newRow = defined($newIdx) ? $self->{items}->{itemArray}->[$newIdx] : undef;
-        if ($newRow)
+        my $rows = $self->{items}->{itemArray} || [];
+        my $newRow = defined($newIdx) && $newIdx == $beforeCount
+            && @$rows == $beforeCount + 1 ? $rows->[$newIdx] : undef;
+        if (ref($newRow) eq 'HASH' && defined($newRow->{$idField}))
         {
             $self->{gcjavPendingNewId} = $newRow->{$idField};
+            $self->{gcjavPendingNewRow} = $newRow;
+            Scalar::Util::weaken($self->{gcjavPendingNewRow});
             $self->{gcjavPendingWasDirty} = $wasDirty;
+            $self->{gcjavPendingDirtyRevision} = $self->{gcjavDirtyRevision} || 0;
+            my $titleField = $self->{model}->{commonFields}->{title};
+            $self->{gcjavPendingRowSnapshot} =
+                _gcjavDuplicateSnapshot($newRow, $titleField);
+            my $panelData = eval { $self->{panel}->getAsHash };
+            $self->{gcjavPendingPanelSnapshot} =
+                _gcjavDuplicateSnapshot($panelData, $titleField);
+            if (defined($titleField) && ref($panelData) eq 'HASH')
+            {
+                $self->{gcjavPendingRowTitle} = $newRow->{$titleField};
+                $self->{gcjavPendingPanelTitle} = $panelData->{$titleField};
+            }
         }
 
         $self->displayInWindow(undef, 'item', 1)
@@ -517,15 +537,10 @@ use Gtk3;
         # RC3 DUPLICADOS PRECHECK V1: reject a repeated code before contacting JavLibrary.
         delete $self->{gcjavDuplicateApprovedCode};
         if ($pluginType eq 'gcjav' && defined($query) && !ref($query)
-            && defined($self->{gcjavPendingNewId}))
+            && $self->_gcjavPendingDuplicateRow)
         {
-            my $idx = $self->{items}->{currentItem};
-            my $idField = $self->{model}->{commonFields}->{id};
             my $titleField = $self->{model}->{commonFields}->{title};
-            my $current = (defined($idx) && $idx >= 0)
-                        ? $self->{items}->{itemArray}->[$idx] : undef;
-            if ($current && $titleField && defined($current->{$idField})
-                && $current->{$idField} eq $self->{gcjavPendingNewId})
+            if ($titleField)
             {
                 return if !$self->_gcjavConfirmDuplicate({$titleField => $query}, 1, 1);
             }
@@ -1296,9 +1311,7 @@ $@");
             }
             # Set the information (2nd parameter set to 0 means no item creation).
             $self->addItem($info, 0);
-            delete $self->{gcjavPendingNewId};
-            delete $self->{gcjavPendingWasDirty};
-            delete $self->{gcjavDuplicateApprovedCode};
+            $self->_gcjavClearPendingDuplicate;
         }
     }
 
@@ -1442,6 +1455,98 @@ $@");
         return $code;
     }
 
+    # Pending state belongs to a specific unsaved row, never to a numeric
+    # ID that can be reused after saving, reopening or changing collections.
+    sub _gcjavClearPendingDuplicate
+    {
+        my ($self) = @_;
+        delete @{$self}{qw(gcjavPendingNewId gcjavPendingNewRow
+            gcjavPendingWasDirty gcjavPendingDirtyRevision
+            gcjavPendingRowSnapshot gcjavPendingPanelSnapshot
+            gcjavPendingRowTitle gcjavPendingPanelTitle
+            gcjavDuplicateApprovedCode)};
+    }
+
+    sub _gcjavPendingDuplicateRow
+    {
+        my ($self) = @_;
+        return undef unless $self->{saveIsNeeded}
+            && defined($self->{gcjavPendingNewId})
+            && ref($self->{gcjavPendingNewRow}) eq 'HASH';
+        my $idx = $self->{items}->{currentItem};
+        return undef unless defined($idx) && $idx >= 0;
+        my $row = $self->{items}->{itemArray}->[$idx];
+        my $idField = $self->{model}->{commonFields}->{id};
+        return undef unless $idField && ref($row) eq 'HASH'
+            && Scalar::Util::refaddr($row)
+                == Scalar::Util::refaddr($self->{gcjavPendingNewRow})
+            && defined($row->{$idField})
+            && $row->{$idField} eq $self->{gcjavPendingNewId};
+        return $row;
+    }
+
+    sub _gcjavDuplicateSnapshot
+    {
+        my ($data, $titleField) = @_;
+        return undef unless ref($data) eq 'HASH' && defined($titleField);
+        # The code/title may have been entered for the search. Any other
+        # differing field is user data, so leave that row intact.
+        my %copy = %$data;
+        delete $copy{$titleField};
+        local $Storable::canonical = 1;
+        return eval { Storable::nfreeze(\%copy) };
+    }
+
+    sub _gcjavDuplicateTitleMatches
+    {
+        my ($value, $initial, $code) = @_;
+        return 0 if ref($value) || ref($initial);
+        return 1 if !defined($value) && !defined($initial);
+        return 1 if defined($value) && defined($initial) && $value eq $initial;
+        return defined($value) && defined($code) && length($code)
+            && _gcjavNormalizedMovieCode($value) eq $code;
+    }
+
+    sub _gcjavDiscardDuplicatePlaceholder
+    {
+        my ($self, $code, $promptRow) = @_;
+        my $current = $self->_gcjavPendingDuplicateRow;
+        return unless $current && $promptRow
+            && Scalar::Util::refaddr($current) == Scalar::Util::refaddr($promptRow);
+        my $idx = $self->{items}->{currentItem};
+        my $rows = $self->{items}->{itemArray};
+        my $selected = $self->{itemsView}->getCurrentItems;
+        my $titleField = $self->{model}->{commonFields}->{title};
+        my $rowSnapshot = _gcjavDuplicateSnapshot($current, $titleField);
+        my $panelData = eval { $self->{panel}->getAsHash };
+        my $panelSnapshot = _gcjavDuplicateSnapshot($panelData, $titleField);
+        my $safe = $idx == (scalar(@$rows) - 1)
+            && ref($selected) eq 'ARRAY' && @$selected == 1
+            && $selected->[0] == $idx
+            && defined($rowSnapshot) && defined($self->{gcjavPendingRowSnapshot})
+            && $rowSnapshot eq $self->{gcjavPendingRowSnapshot}
+            && defined($panelSnapshot) && defined($self->{gcjavPendingPanelSnapshot})
+            && $panelSnapshot eq $self->{gcjavPendingPanelSnapshot}
+            && _gcjavDuplicateTitleMatches($current->{$titleField},
+                $self->{gcjavPendingRowTitle}, $code)
+            && _gcjavDuplicateTitleMatches($panelData->{$titleField},
+                $self->{gcjavPendingPanelTitle}, $code);
+        my $revision = $self->{gcjavDirtyRevision} || 0;
+        my $restoreClean = !$self->{gcjavPendingWasDirty}
+            && defined($self->{gcjavPendingDirtyRevision})
+            && $self->{gcjavPendingDirtyRevision} == $revision;
+
+        # A refused cleanup must never arm a later deletion.
+        $self->_gcjavClearPendingDuplicate;
+        return unless $safe;
+        $self->{items}->removeCurrentItems;
+        $self->setNbItems;
+        # If anything else changed after the placeholder was created,
+        # conservatively keep the unsaved-changes flag.
+        $self->removeUpdatedMark if $restoreClean
+            && ($self->{gcjavDirtyRevision} || 0) == $revision;
+    }
+
     sub _gcjavConfirmDuplicate
     {
         my ($self, $info, $excludeCurrent, $preflight) = @_;
@@ -1450,11 +1555,11 @@ $@");
         return 1 if !$field;
         my $code = _gcjavNormalizedMovieCode($info->{$field});
         return 1 if !$code;
-        if (!$preflight && defined($self->{gcjavDuplicateApprovedCode})
-            && $self->{gcjavDuplicateApprovedCode} eq $code)
+        if (!$preflight && defined($self->{gcjavDuplicateApprovedCode}))
         {
-            delete $self->{gcjavDuplicateApprovedCode};
-            return 1;
+            my $approved = delete $self->{gcjavDuplicateApprovedCode};
+            return 1 if $excludeCurrent && $approved eq $code
+                && $self->_gcjavPendingDuplicateRow;
         }
         my $currentIndex = $self->{items}->{currentItem};
         for (my $existingIndex = 0;
@@ -1468,6 +1573,7 @@ $@");
             my $existing = $self->{items}->{itemArray}->[$existingIndex];
             next if ref($existing) ne 'HASH';
             next if _gcjavNormalizedMovieCode($existing->{$field}) ne $code;
+            my $promptRow = $excludeCurrent ? $self->_gcjavPendingDuplicateRow : undef;
             my $dialog = Gtk3::Dialog->new(
                 'Pelicula ya existente', $self,
                 [qw/modal destroy-with-parent/],
@@ -1496,35 +1602,16 @@ $@");
             $dialog->show_all;
             my $answer = $dialog->run;
             $dialog->destroy;
-            if ($answer == 2 && $preflight)
+            my $currentPending = $self->_gcjavPendingDuplicateRow;
+            if ($answer == 2 && $preflight && $promptRow && $currentPending
+                && Scalar::Util::refaddr($promptRow) == Scalar::Util::refaddr($currentPending))
             {
-                # Do not ask a second time for the same approved code after fetch.
+                # Approval applies only to this pending row and code.
                 $self->{gcjavDuplicateApprovedCode} = $code;
             }
-            if ($answer != 2 && $excludeCurrent
-                && defined($self->{gcjavPendingNewId}))
+            if ($answer != 2 && $excludeCurrent && $promptRow)
             {
-                my $idField = $self->{model}->{commonFields}->{id};
-                my $idx = $self->{items}->{currentItem};
-                my $rows = $self->{items}->{itemArray};
-                my $current = (defined($idx) && $idx >= 0) ? $rows->[$idx] : undef;
-                my $selected = $self->{itemsView}->getCurrentItems;
-                if ($current && $idx == (scalar(@$rows) - 1)
-                    && defined($current->{$idField})
-                    && $current->{$idField} eq $self->{gcjavPendingNewId}
-                    && ref($selected) eq 'ARRAY' && @$selected == 1
-                    && $selected->[0] == $idx)
-                {
-                    $self->{items}->removeCurrentItems;
-                    $self->setNbItems;
-                    $self->removeUpdatedMark if !$self->{gcjavPendingWasDirty};
-                    delete $self->{gcjavPendingNewId};
-                    delete $self->{gcjavPendingWasDirty};
-                }
-                else
-                {
-                    warn "RC3 duplicate cancelled: placeholder could not be safely removed\n";
-                }
+                $self->_gcjavDiscardDuplicatePlaceholder($code, $promptRow);
             }
             if ($answer == 1)
             {
@@ -1651,6 +1738,7 @@ $@");
 
             $self->{items}->updateSelectedItemInfoFromPanel(1);
             $self->{itemsView}->showCurrent;
+            $self->_gcjavClearPendingDuplicate;
         }
         $self->{panel}->dataChanged($info);
     }
@@ -1836,6 +1924,8 @@ $@");
             $dialog->destroy;
             return;
         }
+        # A collection change invalidates all pending row identities.
+        $self->_gcjavClearPendingDuplicate;
         my ($success, $error) = (1, undef);
         $self->initProgress($self->{lang}->{StatusLoad});
         $self->{openingFile} = 1;
@@ -1944,6 +2034,7 @@ $@");
         my ($self, $modelName, $modelAlreadySet, $saveAlreadyDone) = @_;
 
         return if !$saveAlreadyDone && !$self->checkAndSave;
+        $self->_gcjavClearPendingDuplicate;
 
         if (!$modelAlreadySet)
         {
@@ -3327,6 +3418,7 @@ $@");
     {
         my $self = shift;
 
+        $self->{gcjavDirtyRevision} = ($self->{gcjavDirtyRevision} || 0) + 1;
         $self->{saveIsNeeded} = 1;
         $self->_gcjavSetWindowTitle('*'.$self->{windowTitle});
         $self->{menubar}->setSaveActive(1);
@@ -3337,6 +3429,8 @@ $@");
     {
         my $self = shift;
 
+        # Successful saves and explicit discard invalidate provisional state.
+        $self->_gcjavClearPendingDuplicate;
         $self->{saveIsNeeded} = 0;
         $self->_gcjavSetWindowTitle($self->{windowTitle});
         $self->{menubar}->setSaveActive(0);
