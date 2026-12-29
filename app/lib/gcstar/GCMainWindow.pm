@@ -514,6 +514,11 @@ use Gtk3;
                 $field = $_;
             }
         }
+        # The title widget is also the search input. Remember the last
+        # saved title for this exact main-panel row before a lookup.
+        local $self->{gcjavSavedSearch} =
+            ($field && $field eq $self->{model}->{commonFields}->{title})
+            ? $self->_gcjavSavedSearchContext($query) : undef;
         $self->searchItem($query, $pluginType, 0, $field, \%queries);
         $self->{panel} = $self->{previousPanel} if ($panel);
         delete $self->{previousPanel};
@@ -534,10 +539,13 @@ use Gtk3;
         # Fetch mode, if not forced take it from prefs
         $pluginType=$self->{model}->{preferences}->plugin if !$pluginType;
 
-        # RC3 DUPLICADOS PRECHECK V1: reject a repeated code before contacting JavLibrary.
-        delete $self->{gcjavDuplicateApprovedCode};
+        # Reject a repeated code before contacting the metadata provider,
+        # both for a new placeholder and for a saved main-panel row.
+        delete @{$self}{qw(gcjavDuplicateApprovedCode gcjavSavedDuplicateApproval)};
+        local $self->{gcjavSavedSearch} =
+            $pluginType eq 'gcjav' ? $self->{gcjavSavedSearch} : undef;
         if ($pluginType eq 'gcjav' && defined($query) && !ref($query)
-            && $self->_gcjavPendingDuplicateRow)
+            && ($self->_gcjavPendingDuplicateRow || $self->_gcjavValidSavedSearch))
         {
             my $titleField = $self->{model}->{commonFields}->{title};
             if ($titleField)
@@ -1464,7 +1472,7 @@ $@");
             gcjavPendingWasDirty gcjavPendingDirtyRevision
             gcjavPendingRowSnapshot gcjavPendingPanelSnapshot
             gcjavPendingRowTitle gcjavPendingPanelTitle
-            gcjavDuplicateApprovedCode)};
+            gcjavDuplicateApprovedCode gcjavSavedDuplicateApproval)};
     }
 
     sub _gcjavPendingDuplicateRow
@@ -1483,6 +1491,101 @@ $@");
             && defined($row->{$idField})
             && $row->{$idField} eq $self->{gcjavPendingNewId};
         return $row;
+    }
+
+    # The successful-save/load baseline is not stored in the catalog.
+    # A weak row reference and its ID prevent reuse after deletion or reload.
+    sub _gcjavRememberSavedCodes
+    {
+        my ($self) = @_;
+        my $fields = $self->{model}->{commonFields};
+        my ($idField, $titleField) = @{$fields}{qw(id title)};
+        my %saved;
+        if ($idField && $titleField)
+        {
+            foreach my $row (@{$self->{items}->{itemArray} || []})
+            {
+                next unless ref($row) eq 'HASH' && defined($row->{$idField})
+                    && defined($row->{$titleField}) && !ref($row->{$titleField});
+                my $entry = {row => $row, id => $row->{$idField}, title => $row->{$titleField}};
+                Scalar::Util::weaken($entry->{row});
+                $saved{Scalar::Util::refaddr($row)} = $entry;
+            }
+        }
+        $self->{gcjavSavedCodes} = \%saved;
+    }
+
+    sub _gcjavCurrentSavedSearchRow
+    {
+        my ($self) = @_;
+        my $items = $self->{items};
+        my $panel = $self->{panel};
+        return undef unless ref($panel) && ref($items->{panel})
+            && Scalar::Util::refaddr($panel) == Scalar::Util::refaddr($items->{panel})
+            && !$items->{multipleMode};
+        my $idx = $items->{currentItem};
+        return undef unless defined($idx) && $idx >= 0;
+        my $row = $items->{itemArray}->[$idx];
+        my $idField = $self->{model}->{commonFields}->{id};
+        my $selected = $self->{itemsView}->getCurrentItems;
+        return undef unless $idField && ref($row) eq 'HASH'
+            && ref($selected) eq 'ARRAY' && @$selected == 1 && $selected->[0] == $idx
+            && defined($row->{$idField});
+        my $panelId = eval { $panel->getValue($idField) };
+        return undef unless defined($panelId) && $panelId eq $row->{$idField};
+        return $row;
+    }
+
+    sub _gcjavSavedSearchContext
+    {
+        my ($self, $query) = @_;
+        return undef unless defined($query) && !ref($query) && length($query);
+        my $row = $self->_gcjavCurrentSavedSearchRow or return undef;
+        my $entry = ($self->{gcjavSavedCodes} || {})->{Scalar::Util::refaddr($row)};
+        my $fields = $self->{model}->{commonFields};
+        return undef unless $entry && ref($entry->{row}) eq 'HASH'
+            && Scalar::Util::refaddr($entry->{row}) == Scalar::Util::refaddr($row)
+            && $entry->{id} eq $row->{$fields->{id}};
+        my $value = eval { $self->{panel}->getValue($fields->{title}) };
+        return undef unless defined($value) && !ref($value) && $value eq $query;
+        return {entry => $entry, panel => $self->{panel}, query => $query};
+    }
+
+    sub _gcjavValidSavedSearch
+    {
+        my ($self) = @_;
+        my $context = $self->{gcjavSavedSearch} or return undef;
+        my $row = $self->_gcjavCurrentSavedSearchRow or return undef;
+        my $entry = ($self->{gcjavSavedCodes} || {})->{Scalar::Util::refaddr($row)};
+        return undef unless $entry && ref($entry->{row}) eq 'HASH'
+            && Scalar::Util::refaddr($entry) == Scalar::Util::refaddr($context->{entry})
+            && Scalar::Util::refaddr($entry->{row}) == Scalar::Util::refaddr($row)
+            && Scalar::Util::refaddr($self->{panel}) == Scalar::Util::refaddr($context->{panel})
+            && $entry->{id} eq $row->{$self->{model}->{commonFields}->{id}};
+        # The modal dialog runs timers, so recheck the live input as well.
+        my $field = $self->{model}->{commonFields}->{title};
+        my $value = eval { $self->{panel}->getValue($field) };
+        return undef unless defined($value) && !ref($value) && $value eq $context->{query}
+            && defined($row->{$field}) && !ref($row->{$field})
+            && ($row->{$field} eq $context->{query} || $row->{$field} eq $entry->{title});
+        return $row;
+    }
+
+    sub _gcjavRestoreSavedSearchCode
+    {
+        my ($self, $context) = @_;
+        return unless $context && $self->{gcjavSavedSearch}
+            && Scalar::Util::refaddr($context) == Scalar::Util::refaddr($self->{gcjavSavedSearch});
+        my $row = $self->_gcjavValidSavedSearch or return;
+        my $original = $context->{entry}->{title};
+        return if $original eq $context->{query};
+        my $field = $self->{model}->{commonFields}->{title};
+        my $panel = $self->{panel};
+        # Use the same field setter and list synchronization as normal editing.
+        # Never reload the entire form or reset other pending edits.
+        $panel->$field($original);
+        $panel->{$field}->setChanged;
+        $self->{items}->updateSelectedItemInfoFromPanel(1);
     }
 
     sub _gcjavDuplicateSnapshot
@@ -1558,8 +1661,13 @@ $@");
         if (!$preflight && defined($self->{gcjavDuplicateApprovedCode}))
         {
             my $approved = delete $self->{gcjavDuplicateApprovedCode};
+            my $savedApproval = delete $self->{gcjavSavedDuplicateApproval};
+            my $saved = $self->_gcjavValidSavedSearch;
             return 1 if $excludeCurrent && $approved eq $code
-                && $self->_gcjavPendingDuplicateRow;
+                && ($self->_gcjavPendingDuplicateRow
+                    || ($saved && $savedApproval
+                        && Scalar::Util::refaddr($savedApproval) ==
+                           Scalar::Util::refaddr($self->{gcjavSavedSearch})));
         }
         my $currentIndex = $self->{items}->{currentItem};
         for (my $existingIndex = 0;
@@ -1574,6 +1682,8 @@ $@");
             next if ref($existing) ne 'HASH';
             next if _gcjavNormalizedMovieCode($existing->{$field}) ne $code;
             my $promptRow = $excludeCurrent ? $self->_gcjavPendingDuplicateRow : undef;
+            my $savedPrompt = $excludeCurrent && !$promptRow && $self->_gcjavValidSavedSearch
+                ? $self->{gcjavSavedSearch} : undef;
             my $dialog = Gtk3::Dialog->new(
                 'Pelicula ya existente', $self,
                 [qw/modal destroy-with-parent/],
@@ -1609,9 +1719,23 @@ $@");
                 # Approval applies only to this pending row and code.
                 $self->{gcjavDuplicateApprovedCode} = $code;
             }
-            if ($answer != 2 && $excludeCurrent && $promptRow)
+            if ($answer == 2 && $preflight && $savedPrompt && $self->_gcjavValidSavedSearch
+                && Scalar::Util::refaddr($savedPrompt) == Scalar::Util::refaddr($self->{gcjavSavedSearch}))
             {
-                $self->_gcjavDiscardDuplicatePlaceholder($code, $promptRow);
+                $self->{gcjavDuplicateApprovedCode} = $code;
+                $self->{gcjavSavedDuplicateApproval} = $savedPrompt;
+                Scalar::Util::weaken($self->{gcjavSavedDuplicateApproval});
+            }
+            if ($answer != 2 && $excludeCurrent)
+            {
+                if ($promptRow)
+                {
+                    $self->_gcjavDiscardDuplicatePlaceholder($code, $promptRow);
+                }
+                elsif ($savedPrompt)
+                {
+                    $self->_gcjavRestoreSavedSearchCode($savedPrompt);
+                }
             }
             if ($answer == 1)
             {
@@ -1924,8 +2048,9 @@ $@");
             $dialog->destroy;
             return;
         }
-        # A collection change invalidates all pending row identities.
+        # A collection change invalidates all pending and saved row identities.
         $self->_gcjavClearPendingDuplicate;
+        delete $self->{gcjavSavedCodes};
         my ($success, $error) = (1, undef);
         $self->initProgress($self->{lang}->{StatusLoad});
         $self->{openingFile} = 1;
@@ -1972,6 +2097,7 @@ $@");
                 $self->setFile($filename);
                 $self->{options}->save;
                 $self->selectFirst;
+                $self->_gcjavRememberSavedCodes;
                 $self->refreshTitle;
                 $self->{menubar}->setLock($self->{items}->getLock);
                 $self->endProgress;
@@ -2035,6 +2161,7 @@ $@");
 
         return if !$saveAlreadyDone && !$self->checkAndSave;
         $self->_gcjavClearPendingDuplicate;
+        delete $self->{gcjavSavedCodes};
 
         if (!$modelAlreadySet)
         {
@@ -3079,6 +3206,7 @@ $@");
             my ($success, $error) = $self->{items}->save($self);
             if ($success)
             {
+                $self->_gcjavRememberSavedCodes;
                 return 1;
             }
             else
