@@ -182,14 +182,14 @@ subtest 'Windows URL calls are routed before the old launcher' => sub {
     like($src,qr/use GCJavExternalOpen \(\);/,'secure opener imported');
     my ($launch)=$src =~ /(sub launch\s*\{.*?)(?=\n    sub _afterExternalLaunch)/s;
     ok($launch,'actual launch method located');
-    my ($branch)=$launch =~ /(if \(\$\^O eq 'MSWin32' && \$format eq 'url'\).*?)(?=\n        # Media and other external targets)/s;
+    my ($branch)=$launch =~ /(if \(\$\^O eq 'MSWin32' && \$format eq 'url'\).*?)(?=\n        my \$command;)/s;
     ok($branch,'Windows URL branch present before legacy dispatch');
     like($branch,qr/GCJavExternalOpen::open_web\(\$file,\$browser\)/,'validated dispatch');
     like($branch,qr/\$self->_afterExternalLaunch;\s*return 1;/,'successful web open exits early');
     like($branch,qr/\$dialog->destroy;\s*return;/,'blocked web open exits early');
     unlike($branch,qr/\bsystem\b|\bexec\b|\bstart\b/,'no shell in new branch');
     like($launch,qr/\$format eq 'image'/,'internal image viewer retained');
-    like($launch,qr/\$format eq 'video'/,'video-specific player preference remains available');
+    like($launch,qr/\$format eq 'video'/,'local video behavior not modified in this step');
 };
 
 done_testing;
