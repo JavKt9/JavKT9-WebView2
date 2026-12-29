@@ -7,6 +7,15 @@ use lib "$FindBin::Bin/../app/lib/gcstar";
 use GCJavDuplicateHints ();
 use MIME::Base64 qw(decode_base64);
 
+# Load introspection during compilation so its INIT blocks can run.
+# Keep the ordinary suite usable on machines without Gtk3 or a display.
+BEGIN {
+    if (@ARGV && $ARGV[0] eq '--gtk') {
+        require Gtk3;
+        Gtk3->import();
+    }
+}
+
 my $dir=tempdir(CLEANUP=>1);
 my $cover="$dir/CODE-123_0";
 sub put_file {
@@ -18,7 +27,6 @@ sub put_file {
 put_file($cover,decode_base64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='));
 my $ctl=bless {},'GCJavDuplicateHints';
 if (@ARGV && $ARGV[0] eq '--gtk') {
-    require Gtk3;
     Gtk3->init;
     my ($store,$completion)=GCJavDuplicateHints::_rich_layout();
     my $entry=Gtk3::Entry->new;
