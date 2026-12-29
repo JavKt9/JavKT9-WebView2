@@ -547,6 +547,27 @@ use Scalar::Util ();
     {
         my ($self, $container, $widget, $info) = @_;
         $info->{expand} = 'default' if !exists $info->{expand};
+        # The exact-match action stays visible even if GTK does not
+        # open its native completion popup after a clipboard paste.
+        if ($widget && $self->isa('GCFormPanel') && $widget->{gcjavDuplicateHints}
+            && !$widget->{gcjavHintWrapped})
+        {
+            my $hints = $widget->{gcjavDuplicateHints};
+            my $line = Gtk3::HBox->new(0, 6);
+            my $action = Gtk3::Button->new_with_label("⚠ Ya existe · Ver ficha");
+            $action->show_all;
+            $action->hide;
+            $action->set_no_show_all(1);
+            $action->set_tooltip_text('Abrir la ficha existente en tu colección');
+            $action->signal_connect('clicked' => sub { $hints->choose_exact });
+            $widget->{gcjavExactAction} = $action;
+            $hints->{exactAction} = $action;
+            Scalar::Util::weaken($hints->{exactAction});
+            $widget->{gcjavHintWrapped} = 1;
+            $line->pack_start($widget, 1, 1, 0);
+            $line->pack_start($action, 0, 0, 0);
+            $widget = $line;
+        }
         # P3: decorative director button wraps the existing editable field.
         # Only the visual container changes; $self->{director} remains intact.
         if ($widget && $widget->{name} && $widget->{name} eq 'director'

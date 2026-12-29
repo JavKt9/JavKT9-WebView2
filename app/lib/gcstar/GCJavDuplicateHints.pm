@@ -207,9 +207,25 @@ sub attach
 
     # Connect before attaching completion so the model is ready when GTK
     # schedules its normal completion popup on the same changed signal.
+    # Observe the GTK paste action only. Never request clipboard contents.
+    $entry->signal_connect('paste-clipboard' => sub {
+        my $token = ++$self->{pasteSerial};
+        $self->{pendingPaste} = $token;
+        my $weak = $self;
+        weaken($weak);
+        Glib::Timeout->add(1200, sub {
+            delete $weak->{pendingPaste} if $weak && ($weak->{pendingPaste} || 0) == $token;
+            return 0;
+        });
+    });
     $entry->signal_connect('changed' => sub {
+        my $paste = delete $self->{pendingPaste};
         if ($self->{programmatic}) { $self->clear; return }
-        eval { $self->refresh; 1 } or do {
+        eval {
+            $self->refresh;
+            $self->_after_paste if $paste;
+            1;
+        } or do {
             warn "JavKT9 duplicate hints: $@";
             eval { $self->clear };
         };
@@ -230,7 +246,7 @@ sub attach
     $entry->signal_connect('destroy' => sub {
         $self->{generation}++;
         $self->{matches} = [];
-        delete @{$self}{qw(source query entry model cache cacheKeys)};
+        delete @{$self}{qw(source query entry model cache cacheKeys exactAction pendingPaste)};
     });
     $entry->set_completion($completion);
     return $self;
@@ -241,7 +257,8 @@ sub clear
     my ($self) = @_;
     $self->{generation}++;
     $self->{matches} = [];
-    delete @{$self}{qw(source query)};
+    delete @{$self}{qw(source query pendingPaste)};
+    $self->{exactAction}->hide if $self->{exactAction};
     $self->{model}->clear if $self->{model};
     if (my $entry = $self->{entry})
     {
@@ -289,14 +306,50 @@ sub refresh
             $self->{model}->set($iter, 0, $label, 1, $i);
         }
     }
-    $self->_schedule_covers($fields->{cover});
     if ($matches->[0]->{exact})
     {
+        $self->{exactAction}->show if $self->{exactAction};
         eval {
             $entry->set_icon_from_icon_name('secondary', 'dialog-warning');
             $entry->set_icon_tooltip_text('secondary', "Esta pel\x{ed}cula ya existe en tu colecci\x{f3}n.");
         };
     }
+    $self->_schedule_covers($fields->{cover});
+}
+
+sub _after_paste
+{
+    my ($self) = @_;
+    my $gen = $self->{generation};
+    my $entry = $self->{entry} or return;
+    my $text = $entry->get_text;
+    my $weak = $self;
+    weaken($weak);
+    my $tries = 0;
+    Glib::Timeout->add(70, sub {
+        my $s = $weak or return 0;
+        my $e = $s->{entry} or return 0;
+        return 0 if $s->{generation} != $gen || $s->{opening}
+            || $e->get_text ne $text || length(normalize_code($text)) < 3;
+        # Right-click paste can briefly leave focus in a context menu.
+        return ++$tries < 5 ? 1 : 0 unless $e->has_focus;
+        eval {
+            $s->refresh unless defined($s->{query}) && $s->{query} eq $text;
+            if (@{$s->{matches}}) {
+                my $completion = $e->get_completion;
+                $completion->complete if $completion;
+            }
+            1;
+        } or warn "JavKT9 paste check: $@";
+        return 0;
+    });
+}
+
+sub choose_exact
+{
+    my ($self) = @_;
+    return unless $self->{matches}[0] && $self->{matches}[0]{exact};
+    $self->choose(0);
 }
 
 sub choose

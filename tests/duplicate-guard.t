@@ -699,4 +699,74 @@ subtest 'actual form wiring and existing normalization remain compatible' => sub
         is(GCJavDuplicateHints::normalize_code($code),DuplicateFixture::_gcjavNormalizedMovieCode($code),'same normalization');
     }
 };
+our @pasteTimers;
+{
+    package Glib::Timeout;
+    sub add { push @main::pasteTimers, [$_[1],$_[2]] }
+    package HintAction;
+    sub show { $_[0]->{visible}=1 }
+    sub hide { $_[0]->{visible}=0 }
+    package Gtk3::Entry;
+    sub get_completion { $_[0]->{completion} }
+    package Gtk3::EntryCompletion;
+    sub complete { $_[0]->{completed}++ }
+    sub clear {}
+    sub pack_start {}
+    sub add_attribute {}
+    package Gtk3::CellRendererText;
+    sub new { bless {},shift }
+    sub set_property {}
+    package Gtk3::CellRendererPixbuf;
+    sub new { bless {},shift }
+    sub set_fixed_size {}
+}
+sub paste_fixture {
+    my ($f,$text,$focus)=@_;
+    my ($e,$h)=attach_hints($f);
+    $h->{exactAction}=bless {},'HintAction';
+    @pasteTimers=();
+    $e->{focus}=$focus;
+    $e->{signals}->{'paste-clipboard'}->($e);
+    $e->type($text);
+    my ($retry)=grep {$_->[0]==70} @pasteTimers;
+    return ($e,$h,$retry->[1]);
+}
+subtest 'paste a complete code without Enter, then open using the independent action' => sub {
+    my $f=saved_frame();
+    my ($e,$h,$retry)=paste_fixture($f,' test-001 ',1);
+    ok($h->{exactAction}->{visible},'warning visible immediately without popup');
+    is($retry->(),0,'single check after paste');
+    is($e->{completion}->{completed},1,'explicit completion requested');
+    is($f->{providerRequests}||0,0,'no remote request');
+    is($dialogs,0,'no modal dialog');
+    $h->choose_exact;
+    run_idle();
+    is($f->{items}->{selected},0,'existing record selected');
+    is(last_row($f)->{title},'TEST-003','saved code restored');
+};
+subtest 'context menu paste recovers when focus returns' => sub {
+    my $f=frame();
+    my ($e,$h,$retry)=paste_fixture($f,'TEST001',0);
+    ok(!$h->{exactAction}->{visible},'no action while unfocused');
+    ok($retry->(),'waits briefly for focus');
+    $e->{focus}=1;
+    is($retry->(),0,'finishes on focus return');
+    ok($h->{exactAction}->{visible},'duplicate visible');
+    $e->type('TES');
+    ok(!$h->{exactAction}->{visible},'partial code hides action');
+    $h->choose_exact;
+    is(scalar @idle,0,'partial text cannot open an exact hit');
+};
+subtest 'stale paste cannot reopen suggestions after editing or closing' => sub {
+    my $f=frame();
+    my ($e,$h,$retry)=paste_fixture($f,'TEST-001',1);
+    $e->type('OTHER');
+    is($retry->(),0,'stale event cancelled');
+    ok(!$h->{exactAction}->{visible},'old warning gone');
+    ok(!$e->{completion}->{completed},'no stale popup');
+    ($e,$h,$retry)=paste_fixture($f,'TEST-001',1);
+    $e->{signals}->{destroy}->($e);
+    is($retry->(),0,'destroy cancels check');
+    is(count_rows($f),3,'typing never deletes a record');
+};
 done_testing;
